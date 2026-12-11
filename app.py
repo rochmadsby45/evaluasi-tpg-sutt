@@ -32,13 +32,16 @@ class DaftarPabrikanItem(BaseModel):
     kategori_material: str = Field(description="Nama material/peralatan utama atau aksesoris, misal: HTLS Conductor, Suspension Clamps, Joint Box")
     nama_pabrikan: str = Field(description="Nama pabrikan (Manufacturer) yang ditulis penyedia, atau 'TIDAK DICANTUMKAN' jika kosong")
     negara_asal: str = Field(description="Negara asal barang/pabrikan (Country of Origin / Country of Manufacturer) dari TPG/datasheet, atau 'TIDAK DICANTUMKAN'")
-    kategori_oecd: Literal["OECD", "NON-OECD", "TIDAK DIKETAHUI"] = Field(
+    kategori_asal_barang: Literal["LOKAL", "OECD", "NON-OECD", "TIDAK DIKETAHUI"] = Field(
         description=(
-            "Klasifikasi negara asal barang berdasarkan keanggotaan OECD (38 negara anggota OECD: Amerika Serikat, Australia, Austria, Belanda, Belgia, "
+            "Klasifikasi asal barang: "
+            "- 'LOKAL': Jika barang/pabrikan berasal dari Indonesia. "
+            "- 'OECD': Jika barang berasal dari luar Indonesia dan termasuk 38 negara anggota OECD (Amerika Serikat/USA, Australia, Austria, Belanda, Belgia, "
             "Ceko, Chile, Denmark, Estonia, Finlandia, Hungaria, Inggris/UK, Irlandia, Islandia, Israel, Italia, Jepang, Jerman, Kanada, Kolombia, "
             "Korea Selatan, Kosta Rika, Latvia, Lituania, Luksemburg, Meksiko, Norwegia, Polandia, Portugal, Prancis, Selandia Baru, Slovakia, Slovenia, "
-            "Spanyol, Swedia, Swiss, Turki, Yunani). Jika Indonesia, Tiongkok/China, India, Taiwan, Malaysia, dll., pilih 'NON-OECD'. "
-            "Jika negara tidak tercantum, pilih 'TIDAK DIKETAHUI'."
+            "Spanyol, Swedia, Swiss, Turki, Yunani). "
+            "- 'NON-OECD': Jika barang berasal dari luar Indonesia dan bukan anggota OECD (misal: Tiongkok/China, India, Taiwan, Malaysia, Thailand, Vietnam, UEA, Arab Saudi, Brasil, Rusia, dll.). "
+            "- 'TIDAK DIKETAHUI': Jika negara asal tidak tercantum di dokumen."
         )
     )
     status_dukungan_pabrikan: str = Field(description="Status Manufacturer's Signature / Surat Dukungan / Brosur terlampir")
@@ -67,7 +70,7 @@ class HasilEvaluasiTPG(BaseModel):
     kelengkapan_tanda_tangan: str = Field(description="Status keberadaan Bidder's Signature & Manufacturer's Signature")
     kesimpulan_umum: str = Field(description="Ringkasan singkat kelayakan teknis penyedia secara keseluruhan")
     daftar_pabrikan: List[DaftarPabrikanItem] = Field(
-        description="Daftar lengkap seluruh nama pabrikan (Manufacturer), negara asal, dan kategori OECD/NON-OECD untuk setiap material/komponen pada TPG"
+        description="Daftar lengkap seluruh nama pabrikan (Manufacturer), negara asal, dan kategori LOKAL/OECD/NON-OECD untuk setiap material/komponen pada TPG"
     )
     daftar_item: List[ItemEvaluasiTPG]
 
@@ -107,9 +110,11 @@ def warna_baris_status(row):
         return ["background-color: #fce4ec; color: #880e4f"] * len(row)
     return [""] * len(row)
 
-def warna_baris_oecd(row):
+def warna_baris_asal(row):
     kategori = row["Kategori Asal Barang"]
-    if kategori == "OECD":
+    if kategori == "LOKAL":
+        return ["background-color: #e8f5e9; color: #1b5e20; font-weight: bold"] * len(row)
+    elif kategori == "OECD":
         return ["background-color: #e3f2fd; color: #0d47a1; font-weight: bold"] * len(row)
     elif kategori == "NON-OECD":
         return ["background-color: #f3e5f5; color: #4a148c"] * len(row)
@@ -133,12 +138,12 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         df_pabrikan = pd.DataFrame([p.model_dump() for p in hasil.daftar_pabrikan])
         df_pabrikan.columns = [
             "Kode TPG", "Material / Komponen", "Nama Pabrikan (Manufacturer)",
-            "Negara Asal Barang", "Kategori (OECD / NON-OECD)", "Status Tanda Tangan / Dukungan Pabrikan"
+            "Negara Asal Barang", "Kategori (LOKAL / OECD / NON-OECD)", "Status Tanda Tangan / Dukungan Pabrikan"
         ]
     else:
         df_pabrikan = pd.DataFrame(columns=[
             "Kode TPG", "Material / Komponen", "Nama Pabrikan (Manufacturer)",
-            "Negara Asal Barang", "Kategori (OECD / NON-OECD)", "Status Tanda Tangan / Dukungan Pabrikan"
+            "Negara Asal Barang", "Kategori (LOKAL / OECD / NON-OECD)", "Status Tanda Tangan / Dukungan Pabrikan"
         ])
 
     # DataFrame Ringkasan
@@ -171,7 +176,7 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         df_ringkasan.to_excel(writer, sheet_name="Ringkasan Report", index=False, startrow=8)
 
         # Sheet 2: Daftar Pabrikan & Asal Barang
-        df_pabrikan.to_excel(writer, sheet_name="Daftar Pabrikan & OECD", index=False)
+        df_pabrikan.to_excel(writer, sheet_name="Daftar Pabrikan & Asal Barang", index=False)
 
         # Sheet 3: Detail Perbandingan TPG
         df_detail.to_excel(writer, sheet_name="Detail Evaluasi TPG", index=False)
@@ -194,8 +199,8 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         fill_oecd = PatternFill(start_color="E3F2FD", end_color="E3F2FD", fill_type="solid")
         fill_non_oecd = PatternFill(start_color="F3E5F5", end_color="F3E5F5", fill_type="solid")
 
-        # Format Sheet Daftar Pabrikan & OECD
-        ws_pabrikan = wb["Daftar Pabrikan & OECD"]
+        # Format Sheet Daftar Pabrikan & Asal Barang
+        ws_pabrikan = wb["Daftar Pabrikan & Asal Barang"]
         for cell in ws_pabrikan[1]:
             cell.fill = header_fill
             cell.font = header_font
@@ -203,7 +208,9 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         for row in ws_pabrikan.iter_rows(min_row=2, max_row=ws_pabrikan.max_row):
             kategori_val = str(row[4].value).upper()
             row_fill = None
-            if kategori_val == "OECD":
+            if kategori_val == "LOKAL":
+                row_fill = fill_sesuai
+            elif kategori_val == "OECD":
                 row_fill = fill_oecd
             elif kategori_val == "NON-OECD":
                 row_fill = fill_non_oecd
@@ -215,7 +222,7 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
                 cell.alignment = Alignment(vertical="top", wrap_text=True)
                 if row_fill:
                     cell.fill = row_fill
-        for col_letter, width in {"A": 18, "B": 35, "C": 35, "D": 22, "E": 22, "F": 40}.items():
+        for col_letter, width in {"A": 18, "B": 35, "C": 35, "D": 22, "E": 25, "F": 40}.items():
             ws_pabrikan.column_dimensions[col_letter].width = width
 
         # Format Sheet Detail Evaluasi TPG
@@ -263,7 +270,7 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
 st.title("⚡ Report Evaluasi Teknis TPG (Persyaratan vs Penyedia)")
 st.markdown(
     "Bandingkan **Dokumen Persyaratan TPG (Baseline)** dengan **Dokumen Penawaran Penyedia** untuk menghasilkan "
-    "laporan kepatuhan (**SESUAI / TIDAK SESUAI**), daftar pabrikan & asal barang (**OECD / NON-OECD**), serta keterangan teknis."
+    "laporan kepatuhan (**SESUAI / TIDAK SESUAI**), daftar pabrikan & asal barang (**LOKAL / OECD / NON-OECD**), serta keterangan teknis."
 )
 
 col1, col2 = st.columns(2)
@@ -296,7 +303,7 @@ if st.button("🔍 Proses & Buat Report Evaluasi TPG", type="primary", use_conta
         st.warning("⚠️ Harap unggah Dokumen Persyaratan (Baseline TPG) dan minimal 1 Dokumen Penyedia terlebih dahulu.")
         st.stop()
 
-    with st.spinner("Sedang menganalisis dokumen TPG, mendata pabrikan & asal negara OECD/Non-OECD, serta menyusun laporan..."):
+    with st.spinner("Sedang menganalisis dokumen TPG, mendata pabrikan & asal barang (Lokal/OECD/Non-OECD), serta menyusun laporan..."):
         try:
             contents = []
             contents.extend(siapkan_dokumen(file_baseline, "BASELINE PERSYARATAN TPG"))
@@ -312,12 +319,13 @@ if st.button("🔍 Proses & Buat Report Evaluasi TPG", type="primary", use_conta
 
             Tugas Utama:
             1. {instruksi_filter}
-            2. EKSTRAKSI DAFTAR PABRIKAN & ASAL BARANG OECD / NON-OECD (daftar_pabrikan):
+            2. EKSTRAKSI DAFTAR PABRIKAN & ASAL BARANG LOKAL / OECD / NON-OECD (daftar_pabrikan):
                - Kumpulkan semua item/sub-bagian yang menanyakan 'Manufacturer', 'Manufacturer's name', 'Manufacture of fiber optic core', 'Country of manufacturer', 'Country of origin', atau pabrikan komponen/aksesoris (misal: Conductor, Core, Optical Fiber, Joint Box, ODF, Rack, Subduct, Suspension Clamps, Armour Rod, Tension Clamps, Vibration Dampers, Insulator, Arcing Devices, Tower, dll.).
                - Catat Kode TPG, Nama Material/Komponen secara spesifik, Nama Pabrikan yang ditawarkan penyedia (jika kosong tulis 'TIDAK DICANTUMKAN'), dan Negara Asal (cek baik di tabel TPG maupun kop/alamat datasheet/brosur pabrikan).
-               - Klasifikasikan kategori_oecd dengan ketat:
-                 * "OECD": Jika negara asal pabrikan/barang termasuk 38 negara anggota OECD (Amerika Serikat/USA, Australia, Austria, Belanda, Belgia, Ceko, Chile, Denmark, Estonia, Finlandia, Hungaria, Inggris/UK, Irlandia, Islandia, Israel, Italia, Jepang, Jerman, Kanada, Kolombia, Korea Selatan, Kosta Rika, Latvia, Lituania, Luksemburg, Meksiko, Norwegia, Polandia, Portugal, Prancis, Selandia Baru, Slovakia, Slovenia, Spanyol, Swedia, Swiss, Turki, Yunani).
-                 * "NON-OECD": Jika negara asal bukan anggota OECD (misal: Indonesia, Tiongkok/China, India, Taiwan, Malaysia, Thailand, Vietnam, UEA, Arab Saudi, Brasil, Rusia, dll.).
+               - Klasifikasikan kategori_asal_barang dengan aturan ketat berikut:
+                 * "LOKAL": Khusus jika negara asal barang/pabrikan adalah Indonesia (produk dalam negeri). Jangan masukkan Indonesia ke dalam NON-OECD.
+                 * "OECD": Jika negara asal di luar Indonesia dan termasuk 38 negara anggota OECD (Amerika Serikat/USA, Australia, Austria, Belanda, Belgia, Ceko, Chile, Denmark, Estonia, Finlandia, Hungaria, Inggris/UK, Irlandia, Islandia, Israel, Italia, Jepang, Jerman, Kanada, Kolombia, Korea Selatan, Kosta Rika, Latvia, Lituania, Luksemburg, Meksiko, Norwegia, Polandia, Portugal, Prancis, Selandia Baru, Slovakia, Slovenia, Spanyol, Swedia, Swiss, Turki, Yunani).
+                 * "NON-OECD": Jika negara asal di luar Indonesia dan bukan anggota OECD (misal: Tiongkok/China, India, Taiwan, Malaysia, Thailand, Vietnam, UEA, Arab Saudi, Brasil, Rusia, dll.).
                  * "TIDAK DIKETAHUI": Jika negara asal tidak tercantum sama sekali di dokumen.
             3. EVALUASI SETIAP BARIS PARAMETER (daftar_item):
                - Periksa setiap baris parameter (NO, DESCRIPTION, UNIT, REQUIRED vs PROPOSED AND GUARANTEE).
@@ -385,8 +393,8 @@ if "hasil_tpg" in st.session_state:
     m4.metric("🟡 PERLU KLARIFIKASI", f"{jml_klarifikasi}")
     m5.metric("⚪ TIDAK LENGKAP", f"{jml_tidak_lengkap}")
 
-    # Bagian Khusus: Tabel Daftar Pabrikan & Klasifikasi OECD / NON-OECD
-    st.markdown("### 🏭 Daftar Pabrikan & Asal Barang (OECD / NON-OECD)")
+    # Bagian Khusus: Tabel Daftar Pabrikan & Klasifikasi LOKAL / OECD / NON-OECD
+    st.markdown("### 🏭 Daftar Pabrikan & Asal Barang (LOKAL / OECD / NON-OECD)")
     if hasil.daftar_pabrikan:
         df_pabrikan_ui = pd.DataFrame([p.model_dump() for p in hasil.daftar_pabrikan])
         df_pabrikan_ui.columns = [
@@ -394,16 +402,18 @@ if "hasil_tpg" in st.session_state:
             "Negara Asal Barang", "Kategori Asal Barang", "Status Dukungan / Tanda Tangan Pabrikan"
         ]
 
+        jml_lokal = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "LOKAL"])
         jml_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "OECD"])
         jml_non_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "NON-OECD"])
         jml_unknown_origin = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "TIDAK DIKETAHUI"])
 
-        o1, o2, o3 = st.columns(3)
-        o1.metric("🌐 Material Asal OECD", f"{jml_oecd} item")
-        o2.metric("🌏 Material Asal NON-OECD", f"{jml_non_oecd} item")
-        o3.metric("❓ Negara Asal Belum Tercantum", f"{jml_unknown_origin} item")
+        o1, o2, o3, o4 = st.columns(4)
+        o1.metric("🇮🇩 Barang LOKAL", f"{jml_lokal} item")
+        o2.metric("🌐 Impor OECD", f"{jml_oecd} item")
+        o3.metric("🌏 Impor NON-OECD", f"{jml_non_oecd} item")
+        o4.metric("❓ Belum Tercantum", f"{jml_unknown_origin} item")
 
-        styled_pabrikan = df_pabrikan_ui.style.apply(warna_baris_oecd, axis=1)
+        styled_pabrikan = df_pabrikan_ui.style.apply(warna_baris_asal, axis=1)
         st.dataframe(styled_pabrikan, use_container_width=True, hide_index=True)
     else:
         st.info("Tidak ditemukan data pabrikan pada bagian TPG yang dievaluasi.")
@@ -448,7 +458,7 @@ if "hasil_tpg" in st.session_state:
     st.markdown("")
     excel_bytes = export_ke_excel_terformat(hasil)
     st.download_button(
-        label="📥 Download Report Evaluasi TPG & Daftar Pabrikan OECD (.xlsx)",
+        label="📥 Download Report Evaluasi TPG & Daftar Pabrikan (.xlsx)",
         data=excel_bytes,
         file_name=f"Report_Evaluasi_TPG_{hasil.nama_penyedia.replace(' ', '_')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
