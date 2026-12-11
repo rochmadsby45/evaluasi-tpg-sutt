@@ -52,7 +52,7 @@ def save_json(filepath: str, data):
     with open(filepath, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
-def buat_sesi_baru(nama: str, username: str, nip: str) -> str:
+def buat_sesi_baru(nama: str, username: str, nip: str, status_awal: str = "Sedang Aktif") -> str:
     sessions = load_json(SESSIONS_FILE, [])
     session_id = str(uuid.uuid4())[:8].upper()
     now = sekarang_wib()
@@ -63,8 +63,8 @@ def buat_sesi_baru(nama: str, username: str, nip: str) -> str:
         "Username": username,
         "NIP": nip,
         "Jam Mulai (Login)": jam_wib(now),
-        "Jam Selesai": "-",
-        "Status Penggunaan": "Sedang Aktif",
+        "Jam Selesai": jam_wib(now) if "Reset" in status_awal else "-",
+        "Status Penggunaan": status_awal,
         "Dokumen Dievaluasi": "-"
     })
     save_json(SESSIONS_FILE, sessions)
@@ -88,7 +88,7 @@ def update_sesi(session_id: str, status_baru: str, dokumen_info: str = None):
     save_json(SESSIONS_FILE, sessions)
 
 # ==========================================
-# 3. HALAMAN AUTENTIKASI (LOGIN & SIGN UP)
+# 3. HALAMAN AUTENTIKASI (LOGIN, SIGN UP, LUPA PASSWORD)
 # ==========================================
 def cek_autentikasi():
     if "logged_in" not in st.session_state:
@@ -99,12 +99,17 @@ def cek_autentikasi():
 
     if not st.session_state["logged_in"]:
         st.markdown("## ⚡ Portal Evaluasi Teknis TPG (SUTT 150 kV)")
-        st.markdown("Silakan **Login** menggunakan Username, NIP, dan Password Anda, atau pilih tab **Sign Up (Daftar Baru)**.")
+        st.markdown("Silakan **Login**, daftar akun baru pada **Sign Up**, atau atur ulang sandi di **Lupa Password**.")
 
-        _, col_tengah, _ = st.columns([1, 1.8, 1])
+        _, col_tengah, _ = st.columns([1, 2, 1])
         with col_tengah:
-            tab_login, tab_signup = st.tabs(["🔑 Login (Masuk)", "📝 Sign Up (Daftar Akun Baru)"])
+            tab_login, tab_signup, tab_reset = st.tabs([
+                "🔑 Login (Masuk)",
+                "📝 Sign Up (Daftar)",
+                "🔄 Lupa Password"
+            ])
 
+            # --- TAB LOGIN ---
             with tab_login:
                 with st.form("form_login"):
                     login_user = st.text_input("Username", placeholder="Masukkan username").strip().lower()
@@ -128,6 +133,7 @@ def cek_autentikasi():
                         else:
                             st.error("❌ Kombinasi Username, NIP, atau Password tidak sesuai.")
 
+            # --- TAB SIGN UP ---
             with tab_signup:
                 with st.form("form_signup"):
                     reg_nama = st.text_input("Nama Lengkap Pegawai", placeholder="Contoh: Rochmad Yunus Bachtiar").strip()
@@ -160,6 +166,36 @@ def cek_autentikasi():
                             }
                             save_json(USERS_FILE, users_db)
                             st.success(f"✅ Akun **{reg_user}** (NIP: `{reg_nip}`) berhasil dibuat! Silakan pindah ke tab **Login**.")
+
+            # --- TAB LUPA PASSWORD ---
+            with tab_reset:
+                st.caption("Verifikasi Username, NIP terdaftar, dan Kode Undangan Tim untuk membuat password baru.")
+                with st.form("form_reset_pw"):
+                    rst_user = st.text_input("Username Terdaftar", placeholder="Masukkan username Anda").strip().lower()
+                    rst_nip = st.text_input("NIP Pegawai Terdaftar", placeholder="Masukkan NIP Anda").strip().upper()
+                    rst_kode = st.text_input("Kode Undangan Tim", type="password", placeholder="Masukkan kode tim (PLN2026)")
+                    rst_pass = st.text_input("Password Baru", type="password", placeholder="Minimal 6 karakter")
+                    rst_pass2 = st.text_input("Konfirmasi Password Baru", type="password", placeholder="Ulangi password baru")
+
+                    if st.form_submit_button("Simpan Password Baru", type="primary", use_container_width=True):
+                        kode_benar = st.secrets.get("KODE_UNDANGAN_TIM", "PLN2026")
+                        users_db = load_json(USERS_FILE, {})
+
+                        if not rst_user or not rst_nip or not rst_kode or not rst_pass:
+                            st.warning("⚠️ Semua kolom wajib diisi.")
+                        elif rst_kode != kode_benar:
+                            st.error("❌ Kode Undangan Tim salah.")
+                        elif rst_user not in users_db or users_db[rst_user]["nip"].upper() != rst_nip:
+                            st.error("❌ Username atau NIP tidak ditemukan / tidak cocok.")
+                        elif len(rst_pass) < 6:
+                            st.warning("⚠️ Password baru minimal 6 karakter.")
+                        elif rst_pass != rst_pass2:
+                            st.error("❌ Konfirmasi password baru tidak cocok.")
+                        else:
+                            users_db[rst_user]["password"] = hash_pw(rst_pass)
+                            save_json(USERS_FILE, users_db)
+                            buat_sesi_baru(users_db[rst_user]["nama"], rst_user, rst_nip, status_awal="Selesai (Reset Password)")
+                            st.success(f"✅ Password untuk **{rst_user}** berhasil diperbarui! Silakan masuk melalui tab **Login**.")
         st.stop()
 
 cek_autentikasi()
