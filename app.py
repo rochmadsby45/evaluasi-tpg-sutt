@@ -1,5 +1,8 @@
 import os
 import io
+import json
+import hashlib
+from datetime import datetime, timezone, timedelta
 import pandas as pd
 import streamlit as st
 from pydantic import BaseModel, Field
@@ -9,7 +12,7 @@ from google.genai import types
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 
 # ==========================================
-# 1. KONFIGURASI HALAMAN & GEMINI CLIENT
+# 1. KONFIGURASI HALAMAN & ZONA WAKTU (WIB)
 # ==========================================
 st.set_page_config(
     page_title="Report Evaluasi Teknis TPG - SUTT 150 kV",
@@ -17,6 +20,141 @@ st.set_page_config(
     layout="wide"
 )
 
+WIB = timezone(timedelta(hours=7))
+
+def waktu_sekarang_wib() -> str:
+    return datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S WIB")
+
+def hash_password(password: str) -> str:
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+
+# ==========================================
+# 2. PENYIMPANAN USER & HISTORY LOGIN (JSON)
+# ==========================================
+USERS_FILE = "users_db.json"
+HISTORY_FILE = "login_history.json"
+
+def load_json(filepath: str, default_val):
+    if os.path.exists(filepath):
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return default_val
+    return default_val
+
+def save_json(filepath: str, data):
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+def catat_history(nama: str, username: str, nip: str, aktivitas: str):
+    history = load_json(HISTORY_FILE, [])
+    history.append({
+        "Waktu (WIB)": waktu_sekarang_wib(),
+        "Nama Lengkap": nama,
+        "Username": username,
+        "NIP": nip,
+        "Aktivitas": aktivitas
+    })
+    save_json(HISTORY_FILE, history)
+
+# ==========================================
+# 3. HALAMAN AUTENTIKASI (LOGIN & SIGN UP)
+# ==========================================
+def halaman_autentikasi():
+    if "logged_in" not in st.session_state:
+        st.session_state["logged_in"] = False
+        st.session_state["username"] = ""
+        st.session_state["user_nip"] = ""
+        st.session_state["user_nama"] = ""
+        st.session_state["login_time"] = ""
+
+    if not st.session_state["logged_in"]:
+        st.markdown("## ⚡ Portal Evaluasi Teknis TPG (SUTT 150 kV)")
+        st.markdown("Silakan **Login** menggunakan Username, NIP, dan Password Anda, atau pilih tab **Sign Up (Daftar Baru)**.")
+
+        col_kiri, col_tengah, col_kanan = st.columns([1, 1.8, 1])
+        with col_tengah:
+            tab_login, tab_signup = st.tabs(["🔑 Login (Masuk)", "📝 Sign Up (Daftar Akun Baru)"])
+
+            # --- TAB LOGIN ---
+            with tab_login:
+                with st.form("form_login"):
+                    login_user = st.text_input("Username", placeholder="Masukkan username Anda").strip().lower()
+                    login_nip = st.text_input("NIP Pegawai", placeholder="Masukkan NIP Anda").strip().upper()
+                    login_pass = st.text_input("Password", type="password", placeholder="Masukkan password")
+                    btn_login = st.form_submit_button("Masuk ke Dashboard", type="primary", use_container_width=True)
+
+                    if btn_login:
+                        users_db = load_json(USERS_FILE, {})
+                        if (
+                            login_user in users_db
+                            and users_db[login_user]["nip"].upper() == login_nip
+                            and users_db[login_user]["password"] == hash_password(login_pass)
+                        ):
+                            waktu_login = waktu_sekarang_wib()
+                            nama_user = users_db[login_user]["nama"]
+
+                            st.session_state["logged_in"] = True
+                            st.session_state["username"] = login_user
+                            st.session_state["user_nip"] = login_nip
+                            st.session_state["user_nama"] = nama_user
+                            st.session_state["login_time"] = waktu_login
+
+                            catat_history(nama_user, login_user, login_nip, "Login ke sistem")
+                            st.rerun()
+                        else:
+                            st.error("❌ Kombinasi Username, NIP, atau Password tidak sesuai. Pastikan Anda sudah Sign Up.")
+
+            # --- TAB SIGN UP ---
+            with tab_signup:
+                with st.form("form_signup"):
+                    reg_nama = st.text_input("Nama Lengkap Pegawai", placeholder="Contoh: Rochmad Yunus Bachtiar").strip()
+                    c_u1, c_u2 = st.columns(2)
+                    with c_u1:
+                        reg_user = st.text_input("Buat Username", placeholder="Contoh: rochmad").strip().lower()
+                    with c_u2:
+                        reg_nip = st.text_input("NIP Pegawai", placeholder="Contoh: 88123456ZY").strip().upper()
+
+                    reg_pass = st.text_input("Buat Password", type="password", placeholder="Minimal 6 karakter")
+                    reg_pass2 = st.text_input("Konfirmasi Password", type="password", placeholder="Ulangi password")
+                    reg_kode = st.text_input("Kode Undangan Tim (Invite Code)", type="password", placeholder="Masukkan kode akses tim")
+                    btn_signup = st.form_submit_button("Daftar Akun Sekarang", type="primary", use_container_width=True)
+
+                    if btn_signup:
+                        kode_benar = st.secrets.get("KODE_UNDANGAN_TIM", "PLN2026")
+                        users_db = load_json(USERS_FILE, {})
+
+                        if not reg_nama or not reg_user or not reg_nip or not reg_pass:
+                            st.warning("⚠️ Nama Lengkap, Username, NIP, dan Password wajib diisi semua.")
+                        elif reg_kode != kode_benar:
+                            st.error("❌ Kode Undangan Tim salah. Hubungi admin untuk mendapatkan kode akses tim.")
+                        elif len(reg_pass) < 6:
+                            st.warning("⚠️ Password minimal 6 karakter.")
+                        elif reg_pass != reg_pass2:
+                            st.error("❌ Konfirmasi password tidak cocok.")
+                        elif reg_user in users_db:
+                            st.error("❌ Username sudah digunakan. Silakan pilih username lain.")
+                        elif any(u["nip"].upper() == reg_nip for u in users_db.values()):
+                            st.error("❌ NIP tersebut sudah terdaftar pada akun lain. Silakan langsung Login.")
+                        else:
+                            users_db[reg_user] = {
+                                "nama": reg_nama,
+                                "nip": reg_nip,
+                                "password": hash_password(reg_pass),
+                                "created_at": waktu_sekarang_wib()
+                            }
+                            save_json(USERS_FILE, users_db)
+                            catat_history(reg_nama, reg_user, reg_nip, "Pendaftaran akun baru (Sign Up)")
+                            st.success(f"✅ Akun **{reg_user}** (NIP: `{reg_nip}`) berhasil dibuat! Silakan pindah ke tab **Login**.")
+        st.stop()
+
+# Jalankan pengecekan login sebelum memuat fitur utama
+halaman_autentikasi()
+
+# ==========================================
+# 4. INISIALISASI GEMINI CLIENT
+# ==========================================
 api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
 if not api_key:
     st.error("⚠️ GEMINI_API_KEY belum diatur di Streamlit Secrets!")
@@ -25,7 +163,7 @@ if not api_key:
 client = genai.Client(api_key=api_key)
 
 # ==========================================
-# 2. SKEMA OUTPUT TERSTRUKTUR (PYDANTIC)
+# 5. SKEMA OUTPUT TERSTRUKTUR (PYDANTIC)
 # ==========================================
 class DaftarPabrikanItem(BaseModel):
     kode_tpg: str = Field(description="Nomor TPG terkait, misal: TPG IV-3-2, TPG IV-4-5")
@@ -75,7 +213,7 @@ class HasilEvaluasiTPG(BaseModel):
     daftar_item: List[ItemEvaluasiTPG]
 
 # ==========================================
-# 3. FUNGSI KONVERSI FILE KE PART GEMINI
+# 6. FUNGSI KONVERSI FILE KE PART GEMINI
 # ==========================================
 def siapkan_dokumen(uploaded_file, label_dokumen: str):
     file_bytes = uploaded_file.read()
@@ -96,7 +234,7 @@ def siapkan_dokumen(uploaded_file, label_dokumen: str):
         return [f"--- DOKUMEN {label_dokumen} ---\n" + file_bytes.decode("utf-8", errors="ignore")]
 
 # ==========================================
-# 4. FUNGSI STYLING TABEL DI LAYAR & EXCEL
+# 7. FUNGSI STYLING TABEL DI LAYAR & EXCEL
 # ==========================================
 def warna_baris_status(row):
     status = row["Status"]
@@ -122,10 +260,9 @@ def warna_baris_asal(row):
         return ["background-color: #fff8e1; color: #e65100"] * len(row)
     return [""] * len(row)
 
-def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
+def export_ke_excel_terformat(hasil: HasilEvaluasiTPG, evaluator_nama: str, evaluator_user: str, evaluator_nip: str, waktu_eval: str) -> bytes:
     output = io.BytesIO()
 
-    # DataFrame Detail Parameter
     df_detail = pd.DataFrame([item.model_dump() for item in hasil.daftar_item])
     df_detail.columns = [
         "Kode TPG", "Nama Peralatan", "No.", "Deskripsi Parameter",
@@ -133,7 +270,6 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         "Status Evaluasi", "Keterangan"
     ]
 
-    # DataFrame Daftar Pabrikan
     if hasil.daftar_pabrikan:
         df_pabrikan = pd.DataFrame([p.model_dump() for p in hasil.daftar_pabrikan])
         df_pabrikan.columns = [
@@ -146,7 +282,6 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
             "Negara Asal Barang", "Kategori (LOKAL / OECD / NON-OECD)", "Status Tanda Tangan / Dukungan Pabrikan"
         ])
 
-    # DataFrame Ringkasan
     df_ringkasan = (
         df_detail.groupby(["Kode TPG", "Nama Peralatan", "Status Evaluasi"])
         .size()
@@ -155,11 +290,13 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
     )
 
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        # Sheet 1: Ringkasan Report
         info_df = pd.DataFrame({
             "Informasi Evaluasi": [
                 "Nama Paket Pengadaan",
                 "Nama Penyedia (Bidder)",
+                "Dievaluasi Oleh (Nama Lengkap)",
+                "Username & NIP Evaluator",
+                "Waktu Evaluasi",
                 "Kelengkapan Tanda Tangan TPG",
                 "Total Parameter Dievaluasi",
                 "Kesimpulan Umum Evaluasi"
@@ -167,21 +304,20 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
             "Keterangan": [
                 hasil.nama_proyek,
                 hasil.nama_penyedia,
+                evaluator_nama,
+                f"{evaluator_user} / NIP: {evaluator_nip}",
+                waktu_eval,
                 hasil.kelengkapan_tanda_tangan,
                 len(df_detail),
                 hasil.kesimpulan_umum
             ]
         })
         info_df.to_excel(writer, sheet_name="Ringkasan Report", index=False, startrow=0)
-        df_ringkasan.to_excel(writer, sheet_name="Ringkasan Report", index=False, startrow=8)
+        df_ringkasan.to_excel(writer, sheet_name="Ringkasan Report", index=False, startrow=11)
 
-        # Sheet 2: Daftar Pabrikan & Asal Barang
         df_pabrikan.to_excel(writer, sheet_name="Daftar Pabrikan & Asal Barang", index=False)
-
-        # Sheet 3: Detail Perbandingan TPG
         df_detail.to_excel(writer, sheet_name="Detail Evaluasi TPG", index=False)
 
-        # Styling OpenPyXL
         wb = writer.book
         header_fill = PatternFill(start_color="0D47A1", end_color="0D47A1", fill_type="solid")
         header_font = Font(color="FFFFFF", bold=True)
@@ -199,7 +335,6 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         fill_oecd = PatternFill(start_color="E3F2FD", end_color="E3F2FD", fill_type="solid")
         fill_non_oecd = PatternFill(start_color="F3E5F5", end_color="F3E5F5", fill_type="solid")
 
-        # Format Sheet Daftar Pabrikan & Asal Barang
         ws_pabrikan = wb["Daftar Pabrikan & Asal Barang"]
         for cell in ws_pabrikan[1]:
             cell.fill = header_fill
@@ -225,7 +360,6 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         for col_letter, width in {"A": 18, "B": 35, "C": 35, "D": 22, "E": 25, "F": 40}.items():
             ws_pabrikan.column_dimensions[col_letter].width = width
 
-        # Format Sheet Detail Evaluasi TPG
         ws_detail = wb["Detail Evaluasi TPG"]
         for cell in ws_detail[1]:
             cell.fill = header_fill
@@ -254,9 +388,8 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         for col_letter, width in lebar_kolom.items():
             ws_detail.column_dimensions[col_letter].width = width
 
-        # Format Sheet Ringkasan Report
         ws_ringkas = wb["Ringkasan Report"]
-        ws_ringkas.column_dimensions["A"].width = 30
+        ws_ringkas.column_dimensions["A"].width = 35
         ws_ringkas.column_dimensions["B"].width = 65
         for cell in ws_ringkas[1]:
             cell.fill = header_fill
@@ -265,203 +398,273 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
     return output.getvalue()
 
 # ==========================================
-# 5. ANTARMUKA PENGGUNA (STREAMLIT UI)
+# 8. SIDEBAR PROFIL PEGAWAI & RINGKASAN LOG
+# ==========================================
+with st.sidebar:
+    st.markdown("### 👤 Profil Evaluator Aktif")
+    st.success(
+        f"**Nama:** {st.session_state['user_nama']}\n\n"
+        f"**Username:** `{st.session_state['username']}`\n\n"
+        f"**NIP:** `{st.session_state['user_nip']}`\n\n"
+        f"**Login:** {st.session_state['login_time']}"
+    )
+    if st.button("🚪 Logout / Keluar", use_container_width=True):
+        catat_history(
+            st.session_state["user_nama"],
+            st.session_state["username"],
+            st.session_state["user_nip"],
+            "Logout dari sistem"
+        )
+        st.session_state["logged_in"] = False
+        st.session_state.pop("hasil_tpg", None)
+        st.rerun()
+
+    st.divider()
+    with st.expander("👥 Daftar Pegawai Terdaftar"):
+        users_db = load_json(USERS_FILE, {})
+        if users_db:
+            df_users = pd.DataFrame([
+                {"Nama Lengkap": v["nama"], "Username": k, "NIP": v["nip"]}
+                for k, v in users_db.items()
+            ])
+            st.dataframe(df_users, use_container_width=True, hide_index=True)
+
+# ==========================================
+# 9. ANTARMUKA UTAMA (EVALUASI + HISTORY LOGIN)
 # ==========================================
 st.title("⚡ Report Evaluasi Teknis TPG (Persyaratan vs Penyedia)")
-st.markdown(
-    "Bandingkan **Dokumen Persyaratan TPG (Baseline)** dengan **Dokumen Penawaran Penyedia** untuk menghasilkan "
-    "laporan kepatuhan (**SESUAI / TIDAK SESUAI**), daftar pabrikan & asal barang (**LOKAL / OECD / NON-OECD**), serta keterangan teknis."
-)
 
-col1, col2 = st.columns(2)
+menu_evaluasi, menu_history = st.tabs([
+    "📋 Evaluasi Dokumen TPG",
+    "🕒 History Login & Aktivitas Pegawai"
+])
 
-with col1:
-    st.subheader("1️⃣ Dokumen Persyaratan (Baseline TPG)")
-    file_baseline = st.file_uploader(
-        "Upload TPG Standar / RKS (PDF atau Excel)",
-        type=["pdf", "xlsx", "xls"],
-        key="baseline"
+with menu_history:
+    st.subheader("🕒 Riwayat Login & Aktivitas Evaluator")
+    st.markdown("Catatan seluruh pegawai (Nama, Username, dan NIP) yang masuk dan menggunakan sistem evaluasi.")
+    history_data = load_json(HISTORY_FILE, [])
+    if history_data:
+        df_hist = pd.DataFrame(history_data[::-1])  # Terbaru di paling atas
+        st.dataframe(df_hist, use_container_width=True, hide_index=True, height=400)
+
+        csv_hist = df_hist.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            label="📥 Download History Login (.csv)",
+            data=csv_hist,
+            file_name="History_Login_Evaluasi_TPG.csv",
+            mime="text/csv"
+        )
+    else:
+        st.info("Belum ada riwayat login tercatat.")
+
+with menu_evaluasi:
+    st.markdown(
+        "Bandingkan **Dokumen Persyaratan TPG (Baseline)** dengan **Dokumen Penawaran Penyedia** untuk menghasilkan "
+        "laporan kepatuhan (**SESUAI / TIDAK SESUAI**), daftar pabrikan & asal barang (**LOKAL / OECD / NON-OECD**), serta keterangan teknis."
     )
-    filter_tpg = st.text_input(
-        "Filter Bab/Nomor TPG tertentu (Opsional)",
-        placeholder="Kosongkan untuk semua TPG, atau isi misal: TPG IV-3-2"
-    )
 
-with col2:
-    st.subheader("2️⃣ Dokumen Penawaran Penyedia")
-    files_vendor = st.file_uploader(
-        "Upload TPG Terisi + Datasheet / Perhitungan / Sertifikat (Bisa multi-file)",
-        type=["pdf", "xlsx", "xls"],
-        accept_multiple_files=True,
-        key="vendor"
-    )
+    col1, col2 = st.columns(2)
 
-st.divider()
+    with col1:
+        st.subheader("1️⃣ Dokumen Persyaratan (Baseline TPG)")
+        file_baseline = st.file_uploader(
+            "Upload TPG Standar / RKS (PDF atau Excel)",
+            type=["pdf", "xlsx", "xls"],
+            key="baseline"
+        )
+        filter_tpg = st.text_input(
+            "Filter Bab/Nomor TPG tertentu (Opsional)",
+            placeholder="Kosongkan untuk semua TPG, atau isi misal: TPG IV-3-2"
+        )
 
-if st.button("🔍 Proses & Buat Report Evaluasi TPG", type="primary", use_container_width=True):
-    if not file_baseline or not files_vendor:
-        st.warning("⚠️ Harap unggah Dokumen Persyaratan (Baseline TPG) dan minimal 1 Dokumen Penyedia terlebih dahulu.")
-        st.stop()
+    with col2:
+        st.subheader("2️⃣ Dokumen Penawaran Penyedia")
+        files_vendor = st.file_uploader(
+            "Upload TPG Terisi + Datasheet / Perhitungan / Sertifikat (Bisa multi-file)",
+            type=["pdf", "xlsx", "xls"],
+            accept_multiple_files=True,
+            key="vendor"
+        )
 
-    with st.spinner("Sedang menganalisis dokumen TPG, mendata pabrikan & asal barang (Lokal/OECD/Non-OECD), serta menyusun laporan..."):
-        try:
-            contents = []
-            contents.extend(siapkan_dokumen(file_baseline, "BASELINE PERSYARATAN TPG"))
+    st.divider()
 
-            for idx, f_vendor in enumerate(files_vendor, start=1):
-                contents.extend(siapkan_dokumen(f_vendor, f"PENAWARAN PENYEDIA #{idx}"))
+    if st.button("🔍 Proses & Buat Report Evaluasi TPG", type="primary", use_container_width=True):
+        if not file_baseline or not files_vendor:
+            st.warning("⚠️ Harap unggah Dokumen Persyaratan (Baseline TPG) dan minimal 1 Dokumen Penyedia terlebih dahulu.")
+            st.stop()
 
-            instruksi_filter = f"Fokus evaluasi HANYA pada bagian: {filter_tpg}." if filter_tpg.strip() else "Evaluasi seluruh nomor TPG yang terdapat pada dokumen."
+        with st.spinner("Sedang menganalisis dokumen TPG, mendata pabrikan & asal barang (Lokal/OECD/Non-OECD), serta menyusun laporan..."):
+            try:
+                contents = []
+                contents.extend(siapkan_dokumen(file_baseline, "BASELINE PERSYARATAN TPG"))
 
-            prompt = f"""
-            Anda adalah Senior Electrical Transmission & Substation Engineer PLN yang melakukan Evaluasi Teknis Pengadaan (Bid Evaluation).
-            Bandingkan seluruh parameter teknis pada DOKUMEN BASELINE PERSYARATAN TPG dengan DOKUMEN PENAWARAN PENYEDIA dalam Bahasa Indonesia yang formal dan jelas.
+                for idx, f_vendor in enumerate(files_vendor, start=1):
+                    contents.extend(siapkan_dokumen(f_vendor, f"PENAWARAN PENYEDIA #{idx}"))
 
-            Tugas Utama:
-            1. {instruksi_filter}
-            2. EKSTRAKSI DAFTAR PABRIKAN & ASAL BARANG LOKAL / OECD / NON-OECD (daftar_pabrikan):
-               - Kumpulkan semua item/sub-bagian yang menanyakan 'Manufacturer', 'Manufacturer's name', 'Manufacture of fiber optic core', 'Country of manufacturer', 'Country of origin', atau pabrikan komponen/aksesoris (misal: Conductor, Core, Optical Fiber, Joint Box, ODF, Rack, Subduct, Suspension Clamps, Armour Rod, Tension Clamps, Vibration Dampers, Insulator, Arcing Devices, Tower, dll.).
-               - Catat Kode TPG, Nama Material/Komponen secara spesifik, Nama Pabrikan yang ditawarkan penyedia (jika kosong tulis 'TIDAK DICANTUMKAN'), dan Negara Asal (cek baik di tabel TPG maupun kop/alamat datasheet/brosur pabrikan).
-               - Klasifikasikan kategori_asal_barang dengan aturan ketat berikut:
-                 * "LOKAL": Khusus jika negara asal barang/pabrikan adalah Indonesia (produk dalam negeri). Jangan masukkan Indonesia ke dalam NON-OECD.
-                 * "OECD": Jika negara asal di luar Indonesia dan termasuk 38 negara anggota OECD (Amerika Serikat/USA, Australia, Austria, Belanda, Belgia, Ceko, Chile, Denmark, Estonia, Finlandia, Hungaria, Inggris/UK, Irlandia, Islandia, Israel, Italia, Jepang, Jerman, Kanada, Kolombia, Korea Selatan, Kosta Rika, Latvia, Lituania, Luksemburg, Meksiko, Norwegia, Polandia, Portugal, Prancis, Selandia Baru, Slovakia, Slovenia, Spanyol, Swedia, Swiss, Turki, Yunani).
-                 * "NON-OECD": Jika negara asal di luar Indonesia dan bukan anggota OECD (misal: Tiongkok/China, India, Taiwan, Malaysia, Thailand, Vietnam, UEA, Arab Saudi, Brasil, Rusia, dll.).
-                 * "TIDAK DIKETAHUI": Jika negara asal tidak tercantum sama sekali di dokumen.
-            3. EVALUASI SETIAP BARIS PARAMETER (daftar_item):
-               - Periksa setiap baris parameter (NO, DESCRIPTION, UNIT, REQUIRED vs PROPOSED AND GUARANTEE).
-               - Tentukan status evaluasi ke dalam 4 kategori tepat berikut:
-                 * "SESUAI": Nilai memenuhi syarat eksak atau berada dalam batas toleransi (misal: Required '≤ 22.5' diisi '22.4'; Required '≥ 1200' diisi '1250'; atau item bertanda 'N/A').
-                 * "TIDAK SESUAI": Nilai di luar batas toleransi, standar/material berbeda dari yang dipersyaratkan.
-                 * "PERLU KLARIFIKASI": Kolom Required berisi 'To be mentioned' atau 'Required' dan penyedia sudah mengisinya, namun membutuhkan klarifikasi atau pencocokan dengan brosur/perhitungan teknis.
-                 * "TIDAK LENGKAP": Kolom penawaran penyedia dibiarkan kosong/strip, atau lampiran wajib ('calculation shall be attached', 'reference shall be attached', 'Test certificate Required') tidak ditemukan di dokumen penyedia.
-               - Pada kolom 'keterangan', tuliskan alasan teknis secara ringkas dan jelas.
-            """
-            contents.append(prompt)
+                instruksi_filter = f"Fokus evaluasi HANYA pada bagian: {filter_tpg}." if filter_tpg.strip() else "Evaluasi seluruh nomor TPG yang terdapat pada dokumen."
 
-            response = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=HasilEvaluasiTPG,
-                    temperature=0.1,
-                ),
-            )
+                prompt = f"""
+                Anda adalah Senior Electrical Transmission & Substation Engineer PLN yang melakukan Evaluasi Teknis Pengadaan (Bid Evaluation).
+                Bandingkan seluruh parameter teknis pada DOKUMEN BASELINE PERSYARATAN TPG dengan DOKUMEN PENAWARAN PENYEDIA dalam Bahasa Indonesia yang formal dan jelas.
 
-            hasil = HasilEvaluasiTPG.model_validate_json(response.text)
-            st.session_state["hasil_tpg"] = hasil
+                Tugas Utama:
+                1. {instruksi_filter}
+                2. EKSTRAKSI DAFTAR PABRIKAN & ASAL BARANG LOKAL / OECD / NON-OECD (daftar_pabrikan):
+                   - Kumpulkan semua item/sub-bagian yang menanyakan 'Manufacturer', 'Manufacturer's name', 'Manufacture of fiber optic core', 'Country of manufacturer', 'Country of origin', atau pabrikan komponen/aksesoris (misal: Conductor, Core, Optical Fiber, Joint Box, ODF, Rack, Subduct, Suspension Clamps, Armour Rod, Tension Clamps, Vibration Dampers, Insulator, Arcing Devices, Tower, dll.).
+                   - Catat Kode TPG, Nama Material/Komponen secara spesifik, Nama Pabrikan yang ditawarkan penyedia (jika kosong tulis 'TIDAK DICANTUMKAN'), dan Negara Asal (cek baik di tabel TPG maupun kop/alamat datasheet/brosur pabrikan).
+                   - Klasifikasikan kategori_asal_barang dengan aturan ketat berikut:
+                     * "LOKAL": Khusus jika negara asal barang/pabrikan adalah Indonesia (produk dalam negeri). Jangan masukkan Indonesia ke dalam NON-OECD.
+                     * "OECD": Jika negara asal di luar Indonesia dan termasuk 38 negara anggota OECD (Amerika Serikat/USA, Australia, Austria, Belanda, Belgia, Ceko, Chile, Denmark, Estonia, Finlandia, Hungaria, Inggris/UK, Irlandia, Islandia, Israel, Italia, Jepang, Jerman, Kanada, Kolombia, Korea Selatan, Kosta Rika, Latvia, Lituania, Luksemburg, Meksiko, Norwegia, Polandia, Portugal, Prancis, Selandia Baru, Slovakia, Slovenia, Spanyol, Swedia, Swiss, Turki, Yunani).
+                     * "NON-OECD": Jika negara asal di luar Indonesia dan bukan anggota OECD (misal: Tiongkok/China, India, Taiwan, Malaysia, Thailand, Vietnam, UEA, Arab Saudi, Brasil, Rusia, dll.).
+                     * "TIDAK DIKETAHUI": Jika negara asal tidak tercantum sama sekali di dokumen.
+                3. EVALUASI SETIAP BARIS PARAMETER (daftar_item):
+                   - Periksa setiap baris parameter (NO, DESCRIPTION, UNIT, REQUIRED vs PROPOSED AND GUARANTEE).
+                   - Tentukan status evaluasi ke dalam 4 kategori tepat berikut:
+                     * "SESUAI": Nilai memenuhi syarat eksak atau berada dalam batas toleransi (misal: Required '≤ 22.5' diisi '22.4'; Required '≥ 1200' diisi '1250'; atau item bertanda 'N/A').
+                     * "TIDAK SESUAI": Nilai di luar batas toleransi, standar/material berbeda dari yang dipersyaratkan.
+                     * "PERLU KLARIFIKASI": Kolom Required berisi 'To be mentioned' atau 'Required' dan penyedia sudah mengisinya, namun membutuhkan klarifikasi atau pencocokan dengan brosur/perhitungan teknis.
+                     * "TIDAK LENGKAP": Kolom penawaran penyedia dibiarkan kosong/strip, atau lampiran wajib ('calculation shall be attached', 'reference shall be attached', 'Test certificate Required') tidak ditemukan di dokumen penyedia.
+                   - Pada kolom 'keterangan', tuliskan alasan teknis secara ringkas dan jelas.
+                """
+                contents.append(prompt)
 
-        except Exception as e:
-            st.error(f"Terjadi kesalahan saat memproses dokumen: {e}")
+                response = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=HasilEvaluasiTPG,
+                        temperature=0.1,
+                    ),
+                )
 
-# ==========================================
-# 6. TAMPILAN REPORT & DOWNLOAD EXCEL
-# ==========================================
-if "hasil_tpg" in st.session_state:
-    hasil: HasilEvaluasiTPG = st.session_state["hasil_tpg"]
-    df = pd.DataFrame([item.model_dump() for item in hasil.daftar_item])
-    df.columns = [
-        "Kode TPG", "Peralatan", "No", "Deskripsi Parameter",
-        "Unit", "Persyaratan (Required)", "Penawaran (Proposed)",
-        "Status", "Keterangan"
-    ]
+                hasil = HasilEvaluasiTPG.model_validate_json(response.text)
+                waktu_eval = waktu_sekarang_wib()
 
-    st.markdown("---")
-    st.subheader("📋 LAPORAN HASIL EVALUASI TEKNIS (TPG)")
+                st.session_state["hasil_tpg"] = hasil
+                st.session_state["waktu_eval"] = waktu_eval
 
-    # Header Info Box
-    with st.container(border=True):
-        c1, c2 = st.columns([2, 1])
-        with c1:
-            st.markdown(f"**Paket Pengadaan:** {hasil.nama_proyek}")
-            st.markdown(f"**Penyedia (Bidder):** {hasil.nama_penyedia}")
-        with c2:
-            st.markdown(f"**Tanda Tangan TPG:** {hasil.kelengkapan_tanda_tangan}")
-        st.markdown(f"**Kesimpulan Umum:** {hasil.kesimpulan_umum}")
+                catat_history(
+                    st.session_state["user_nama"],
+                    st.session_state["username"],
+                    st.session_state["user_nip"],
+                    f"Melakukan evaluasi TPG ({hasil.nama_penyedia})"
+                )
 
-    # Kartu Statistik Ringkas Evaluasi Parameter
-    total = len(df)
-    jml_sesuai = len(df[df["Status"] == "SESUAI"])
-    jml_tidak_sesuai = len(df[df["Status"] == "TIDAK SESUAI"])
-    jml_klarifikasi = len(df[df["Status"] == "PERLU KLARIFIKASI"])
-    jml_tidak_lengkap = len(df[df["Status"] == "TIDAK LENGKAP"])
+            except Exception as e:
+                st.error(f"Terjadi kesalahan saat memproses dokumen: {e}")
 
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Total Item", f"{total}")
-    m2.metric("✅ SESUAI", f"{jml_sesuai}", f"{(jml_sesuai/total*100):.1f}%" if total else "0%")
-    m3.metric("❌ TIDAK SESUAI", f"{jml_tidak_sesuai}")
-    m4.metric("🟡 PERLU KLARIFIKASI", f"{jml_klarifikasi}")
-    m5.metric("⚪ TIDAK LENGKAP", f"{jml_tidak_lengkap}")
+    # ==========================================
+    # 10. TAMPILAN REPORT & DOWNLOAD EXCEL
+    # ==========================================
+    if "hasil_tpg" in st.session_state:
+        hasil: HasilEvaluasiTPG = st.session_state["hasil_tpg"]
+        waktu_eval = st.session_state.get("waktu_eval", waktu_sekarang_wib())
+        evaluator_nama = st.session_state["user_nama"]
+        evaluator_user = st.session_state["username"]
+        evaluator_nip = st.session_state["user_nip"]
 
-    # Bagian Khusus: Tabel Daftar Pabrikan & Klasifikasi LOKAL / OECD / NON-OECD
-    st.markdown("### 🏭 Daftar Pabrikan & Asal Barang (LOKAL / OECD / NON-OECD)")
-    if hasil.daftar_pabrikan:
-        df_pabrikan_ui = pd.DataFrame([p.model_dump() for p in hasil.daftar_pabrikan])
-        df_pabrikan_ui.columns = [
-            "Kode TPG", "Material / Komponen", "Nama Pabrikan (Manufacturer)",
-            "Negara Asal Barang", "Kategori Asal Barang", "Status Dukungan / Tanda Tangan Pabrikan"
+        df = pd.DataFrame([item.model_dump() for item in hasil.daftar_item])
+        df.columns = [
+            "Kode TPG", "Peralatan", "No", "Deskripsi Parameter",
+            "Unit", "Persyaratan (Required)", "Penawaran (Proposed)",
+            "Status", "Keterangan"
         ]
 
-        jml_lokal = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "LOKAL"])
-        jml_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "OECD"])
-        jml_non_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "NON-OECD"])
-        jml_unknown_origin = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "TIDAK DIKETAHUI"])
+        st.markdown("---")
+        st.subheader("📋 LAPORAN HASIL EVALUASI TEKNIS (TPG)")
 
-        o1, o2, o3, o4 = st.columns(4)
-        o1.metric("🇮🇩 Barang LOKAL", f"{jml_lokal} item")
-        o2.metric("🌐 Impor OECD", f"{jml_oecd} item")
-        o3.metric("🌏 Impor NON-OECD", f"{jml_non_oecd} item")
-        o4.metric("❓ Belum Tercantum", f"{jml_unknown_origin} item")
+        with st.container(border=True):
+            c1, c2 = st.columns([2, 1])
+            with c1:
+                st.markdown(f"**Paket Pengadaan:** {hasil.nama_proyek}")
+                st.markdown(f"**Penyedia (Bidder):** {hasil.nama_penyedia}")
+                st.markdown(f"**Evaluator:** {evaluator_nama} (`{evaluator_user}` | NIP: `{evaluator_nip}`)")
+            with c2:
+                st.markdown(f"**Waktu Evaluasi:** {waktu_eval}")
+                st.markdown(f"**Tanda Tangan TPG:** {hasil.kelengkapan_tanda_tangan}")
+            st.markdown(f"**Kesimpulan Umum:** {hasil.kesimpulan_umum}")
 
-        styled_pabrikan = df_pabrikan_ui.style.apply(warna_baris_asal, axis=1)
-        st.dataframe(styled_pabrikan, use_container_width=True, hide_index=True)
-    else:
-        st.info("Tidak ditemukan data pabrikan pada bagian TPG yang dievaluasi.")
+        total = len(df)
+        jml_sesuai = len(df[df["Status"] == "SESUAI"])
+        jml_tidak_sesuai = len(df[df["Status"] == "TIDAK SESUAI"])
+        jml_klarifikasi = len(df[df["Status"] == "PERLU KLARIFIKASI"])
+        jml_tidak_lengkap = len(df[df["Status"] == "TIDAK LENGKAP"])
 
-    # Tab Tampilan Report Parameter
-    st.markdown("### 📊 Detail Perbandingan Spesifikasi Teknis")
-    tab_semua, tab_deviasi, tab_rekap = st.tabs([
-        "📑 Tabel Evaluasi Lengkap",
-        f"🚨 Daftar Tidak Sesuai & Klarifikasi ({jml_tidak_sesuai + jml_klarifikasi + jml_tidak_lengkap})",
-        "📈 Rekapitulasi per Nomor TPG"
-    ])
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Total Item", f"{total}")
+        m2.metric("✅ SESUAI", f"{jml_sesuai}", f"{(jml_sesuai/total*100):.1f}%" if total else "0%")
+        m3.metric("❌ TIDAK SESUAI", f"{jml_tidak_sesuai}")
+        m4.metric("🟡 PERLU KLARIFIKASI", f"{jml_klarifikasi}")
+        m5.metric("⚪ TIDAK LENGKAP", f"{jml_tidak_lengkap}")
 
-    with tab_semua:
-        filter_status = st.multiselect(
-            "Tampilkan Status:",
-            options=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
-            default=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
-            key="filter_semua"
-        )
-        df_filtered = df[df["Status"].isin(filter_status)]
-        styled_df = df_filtered.style.apply(warna_baris_status, axis=1)
-        st.dataframe(styled_df, use_container_width=True, hide_index=True, height=550)
+        st.markdown("### 🏭 Daftar Pabrikan & Asal Barang (LOKAL / OECD / NON-OECD)")
+        if hasil.daftar_pabrikan:
+            df_pabrikan_ui = pd.DataFrame([p.model_dump() for p in hasil.daftar_pabrikan])
+            df_pabrikan_ui.columns = [
+                "Kode TPG", "Material / Komponen", "Nama Pabrikan (Manufacturer)",
+                "Negara Asal Barang", "Kategori Asal Barang", "Status Dukungan / Tanda Tangan Pabrikan"
+            ]
 
-    with tab_deviasi:
-        df_deviasi = df[df["Status"] != "SESUAI"]
-        if df_deviasi.empty:
-            st.success("🎉 Seluruh parameter dinyatakan SESUAI. Tidak ada deviasi atau item yang kurang.")
+            jml_lokal = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "LOKAL"])
+            jml_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "OECD"])
+            jml_non_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "NON-OECD"])
+            jml_unknown_origin = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "TIDAK DIKETAHUI"])
+
+            o1, o2, o3, o4 = st.columns(4)
+            o1.metric("🇮🇩 Barang LOKAL", f"{jml_lokal} item")
+            o2.metric("🌐 Impor OECD", f"{jml_oecd} item")
+            o3.metric("🌏 Impor NON-OECD", f"{jml_non_oecd} item")
+            o4.metric("❓ Belum Tercantum", f"{jml_unknown_origin} item")
+
+            styled_pabrikan = df_pabrikan_ui.style.apply(warna_baris_asal, axis=1)
+            st.dataframe(styled_pabrikan, use_container_width=True, hide_index=True)
         else:
-            st.warning("Daftar item berikut memerlukan perhatian, berita acara klarifikasi, atau pengguguran teknis:")
-            styled_deviasi = df_deviasi.style.apply(warna_baris_status, axis=1)
-            st.dataframe(styled_deviasi, use_container_width=True, hide_index=True, height=500)
+            st.info("Tidak ditemukan data pabrikan pada bagian TPG yang dievaluasi.")
 
-    with tab_rekap:
-        rekap_df = (
-            df.groupby(["Kode TPG", "Peralatan", "Status"])
-            .size()
-            .unstack(fill_value=0)
-            .reset_index()
+        st.markdown("### 📊 Detail Perbandingan Spesifikasi Teknis")
+        tab_semua, tab_deviasi, tab_rekap = st.tabs([
+            "📑 Tabel Evaluasi Lengkap",
+            f"🚨 Daftar Tidak Sesuai & Klarifikasi ({jml_tidak_sesuai + jml_klarifikasi + jml_tidak_lengkap})",
+            "📈 Rekapitulasi per Nomor TPG"
+        ])
+
+        with tab_semua:
+            filter_status = st.multiselect(
+                "Tampilkan Status:",
+                options=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
+                default=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
+                key="filter_semua"
+            )
+            df_filtered = df[df["Status"].isin(filter_status)]
+            styled_df = df_filtered.style.apply(warna_baris_status, axis=1)
+            st.dataframe(styled_df, use_container_width=True, hide_index=True, height=550)
+
+        with tab_deviasi:
+            df_deviasi = df[df["Status"] != "SESUAI"]
+            if df_deviasi.empty:
+                st.success("🎉 Seluruh parameter dinyatakan SESUAI. Tidak ada deviasi atau item yang kurang.")
+            else:
+                st.warning("Daftar item berikut memerlukan perhatian, berita acara klarifikasi, atau pengguguran teknis:")
+                styled_deviasi = df_deviasi.style.apply(warna_baris_status, axis=1)
+                st.dataframe(styled_deviasi, use_container_width=True, hide_index=True, height=500)
+
+        with tab_rekap:
+            rekap_df = (
+                df.groupby(["Kode TPG", "Peralatan", "Status"])
+                .size()
+                .unstack(fill_value=0)
+                .reset_index()
+            )
+            st.dataframe(rekap_df, use_container_width=True, hide_index=True)
+
+        st.markdown("")
+        excel_bytes = export_ke_excel_terformat(hasil, evaluator_nama, evaluator_user, evaluator_nip, waktu_eval)
+        st.download_button(
+            label="📥 Download Report Evaluasi TPG & Daftar Pabrikan (.xlsx)",
+            data=excel_bytes,
+            file_name=f"Report_Evaluasi_TPG_{hasil.nama_penyedia.replace(' ', '_')}_{evaluator_nip}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True
         )
-        st.dataframe(rekap_df, use_container_width=True, hide_index=True)
-
-    st.markdown("")
-    excel_bytes = export_ke_excel_terformat(hasil)
-    st.download_button(
-        label="📥 Download Report Evaluasi TPG & Daftar Pabrikan (.xlsx)",
-        data=excel_bytes,
-        file_name=f"Report_Evaluasi_TPG_{hasil.nama_penyedia.replace(' ', '_')}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary",
-        use_container_width=True
-    )
