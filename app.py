@@ -668,4 +668,63 @@ with menu_evaluasi:
 
             jml_lokal = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "LOKAL"])
             jml_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "OECD"])
-            jml_non_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "NON
+           jml_non_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "NON-OECD"])
+        jml_unknown_origin = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "TIDAK DIKETAHUI"])
+
+        o1, o2, o3, o4 = st.columns(4)
+        o1.metric("🇮🇩 Barang LOKAL", f"{jml_lokal} item")
+        o2.metric("🌐 Impor OECD", f"{jml_oecd} item")
+        o3.metric("🌏 Impor NON-OECD", f"{jml_non_oecd} item")
+        o4.metric("❓ Belum Tercantum", f"{jml_unknown_origin} item")
+
+        styled_pabrikan = df_pabrikan_ui.style.apply(warna_baris_asal, axis=1)
+        st.dataframe(styled_pabrikan, use_container_width=True, hide_index=True)
+    else:
+        st.info("Tidak ditemukan data pabrikan pada bagian TPG yang dievaluasi.")
+
+    st.markdown("### 📊 Detail Perbandingan Spesifikasi Teknis")
+    tab_semua, tab_deviasi, tab_rekap = st.tabs([
+        "📑 Tabel Evaluasi Lengkap",
+        f"🚨 Daftar Tidak Sesuai & Klarifikasi ({jml_tidak_sesuai + jml_klarifikasi + jml_tidak_lengkap})",
+        "📈 Rekapitulasi per Nomor TPG"
+    ])
+
+    with tab_semua:
+        filter_status = st.multiselect(
+            "Tampilkan Status:",
+            options=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
+            default=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
+            key="filter_semua"
+        )
+        df_filtered = df[df["Status"].isin(filter_status)]
+        styled_df = df_filtered.style.apply(warna_baris_status, axis=1)
+        st.dataframe(styled_df, use_container_width=True, hide_index=True, height=550)
+
+    with tab_deviasi:
+        df_deviasi = df[df["Status"] != "SESUAI"]
+        if df_deviasi.empty:
+            st.success("🎉 Seluruh parameter dinyatakan SESUAI. Tidak ada deviasi atau item yang kurang.")
+        else:
+            st.warning("Daftar item berikut memerlukan perhatian, berita acara klarifikasi, atau pengguguran teknis:")
+            styled_deviasi = df_deviasi.style.apply(warna_baris_status, axis=1)
+            st.dataframe(styled_deviasi, use_container_width=True, hide_index=True, height=500)
+
+    with tab_rekap:
+        rekap_df = (
+            df.groupby(["Kode TPG", "Peralatan", "Status"])
+            .size()
+            .unstack(fill_value=0)
+            .reset_index()
+        )
+        st.dataframe(rekap_df, use_container_width=True, hide_index=True)
+
+    st.markdown("")
+    excel_bytes = export_ke_excel_terformat(hasil, evaluator_nama, evaluator_user, evaluator_nip, waktu_eval)
+    st.download_button(
+        label="📥 Download Report Evaluasi TPG & Daftar Pabrikan (.xlsx)",
+        data=excel_bytes,
+        file_name=f"Report_Evaluasi_TPG_{hasil.nama_penyedia.replace(' ', '_')}_{evaluator_nip}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
+        use_container_width=True
+    )
