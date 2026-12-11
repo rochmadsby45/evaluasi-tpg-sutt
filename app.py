@@ -1,6 +1,7 @@
 import os
 import io
 import json
+import uuid
 import hashlib
 from datetime import datetime, timezone, timedelta
 import pandas as pd
@@ -22,17 +23,29 @@ st.set_page_config(
 
 WIB = timezone(timedelta(hours=7))
 
-def waktu_sekarang_wib() -> str:
-    return datetime.now(WIB).strftime("%d-%m-%Y %H:%M:%S WIB")
+def sekarang_wib() -> datetime:
+    return datetime.now(WIB)
+
+def format_tanggal_wib(dt: datetime = None) -> str:
+    dt = dt or sekarang_wib()
+    return dt.strftime("%d-%m-%Y")
+
+def format_jam_wib(dt: datetime = None) -> str:
+    dt = dt or sekarang_wib()
+    return dt.strftime("%H:%M:%S WIB")
+
+def format_lengkap_wib(dt: datetime = None) -> str:
+    dt = dt or sekarang_wib()
+    return dt.strftime("%d-%m-%Y %H:%M:%S WIB")
 
 def hash_password(password: str) -> str:
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
 # ==========================================
-# 2. PENYIMPANAN USER & HISTORY LOGIN (JSON)
+# 2. PENYIMPANAN USER & REKAP SESI PENGGUNAAN
 # ==========================================
 USERS_FILE = "users_db.json"
-HISTORY_FILE = "login_history.json"
+SESSIONS_FILE = "usage_sessions.json"
 
 def load_json(filepath: str, default_val):
     if os.path.exists(filepath):
@@ -47,16 +60,40 @@ def save_json(filepath: str, data):
     with open(filepath, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
 
-def catat_history(nama: str, username: str, nip: str, aktivitas: str):
-    history = load_json(HISTORY_FILE, [])
-    history.append({
-        "Waktu (WIB)": waktu_sekarang_wib(),
+def buat_sesi_baru(nama: str, username: str, nip: str) -> str:
+    sessions = load_json(SESSIONS_FILE, [])
+    session_id = str(uuid.uuid4())[:8].upper()
+    now = sekarang_wib()
+    sessions.append({
+        "session_id": session_id,
         "Nama Lengkap": nama,
         "Username": username,
         "NIP": nip,
-        "Aktivitas": aktivitas
+        "Tanggal": format_tanggal_wib(now),
+        "Jam Mulai (Login)": format_jam_wib(now),
+        "Jam Selesai": "-",
+        "Status Penggunaan": "Sedang Aktif",
+        "Dokumen Dievaluasi": "-"
     })
-    save_json(HISTORY_FILE, history)
+    save_json(SESSIONS_FILE, sessions)
+    return session_id
+
+def update_sesi_penggunaan(session_id: str, status_baru: str, dokumen_info: str = None):
+    if not session_id:
+        return
+    sessions = load_json(SESSIONS_FILE, [])
+    now = sekarang_wib()
+    for s in sessions:
+        if s.get("session_id") == session_id:
+            s["Jam Selesai"] = format_jam_wib(now)
+            s["Status Penggunaan"] = status_baru
+            if dokumen_info:
+                if s["Dokumen Dievaluasi"] == "-":
+                    s["Dokumen Dievaluasi"] = dokumen_info
+                elif dokumen_info not in s["Dokumen Dievaluasi"]:
+                    s["Dokumen Dievaluasi"] += f"; {dokumen_info}"
+            break
+    save_json(SESSIONS_FILE, sessions)
 
 # ==========================================
 # 3. HALAMAN AUTENTIKASI (LOGIN & SIGN UP)
@@ -64,6 +101,7 @@ def catat_history(nama: str, username: str, nip: str, aktivitas: str):
 def halaman_autentikasi():
     if "logged_in" not in st.session_state:
         st.session_state["logged_in"] = False
+        st.session_state["session_id"] = ""
         st.session_state["username"] = ""
         st.session_state["user_nip"] = ""
         st.session_state["user_nama"] = ""
@@ -92,16 +130,15 @@ def halaman_autentikasi():
                             and users_db[login_user]["nip"].upper() == login_nip
                             and users_db[login_user]["password"] == hash_password(login_pass)
                         ):
-                            waktu_login = waktu_sekarang_wib()
                             nama_user = users_db[login_user]["nama"]
+                            sess_id = buat_sesi_baru(nama_user, login_user, login_nip)
 
                             st.session_state["logged_in"] = True
+                            st.session_state["session_id"] = sess_id
                             st.session_state["username"] = login_user
                             st.session_state["user_nip"] = login_nip
                             st.session_state["user_nama"] = nama_user
-                            st.session_state["login_time"] = waktu_login
-
-                            catat_history(nama_user, login_user, login_nip, "Login ke sistem")
+                            st.session_state["login_time"] = format_lengkap_wib()
                             st.rerun()
                         else:
                             st.error("❌ Kombinasi Username, NIP, atau Password tidak sesuai. Pastikan Anda sudah Sign Up.")
@@ -142,10 +179,9 @@ def halaman_autentikasi():
                                 "nama": reg_nama,
                                 "nip": reg_nip,
                                 "password": hash_password(reg_pass),
-                                "created_at": waktu_sekarang_wib()
+                                "created_at": format_lengkap_wib()
                             }
                             save_json(USERS_FILE, users_db)
-                            catat_history(reg_nama, reg_user, reg_nip, "Pendaftaran akun baru (Sign Up)")
                             st.success(f"✅ Akun **{reg_user}** (NIP: `{reg_nip}`) berhasil dibuat! Silakan pindah ke tab **Login**.")
         st.stop()
 
@@ -258,6 +294,14 @@ def warna_baris_asal(row):
         return ["background-color: #f3e5f5; color: #4a148c"] * len(row)
     elif kategori == "TIDAK DIKETAHUI":
         return ["background-color: #fff8e1; color: #e65100"] * len(row)
+    return [""] * len(row)
+
+def warna_baris_sesi(row):
+    status = row["Status Penggunaan"]
+    if "Selesai" in status:
+        return ["background-color: #e8f5e9; color: #1b5e20"] * len(row)
+    elif "Aktif" in status:
+        return ["background-color: #e3f2fd; color: #0d47a1"] * len(row)
     return [""] * len(row)
 
 def export_ke_excel_terformat(hasil: HasilEvaluasiTPG, evaluator_nama: str, evaluator_user: str, evaluator_nip: str, waktu_eval: str) -> bytes:
@@ -398,7 +442,7 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG, evaluator_nama: str, eval
     return output.getvalue()
 
 # ==========================================
-# 8. SIDEBAR PROFIL PEGAWAI & RINGKASAN LOG
+# 8. SIDEBAR PROFIL PEGAWAI & DAFTAR USER
 # ==========================================
 with st.sidebar:
     st.markdown("### 👤 Profil Evaluator Aktif")
@@ -406,56 +450,72 @@ with st.sidebar:
         f"**Nama:** {st.session_state['user_nama']}\n\n"
         f"**Username:** `{st.session_state['username']}`\n\n"
         f"**NIP:** `{st.session_state['user_nip']}`\n\n"
-        f"**Login:** {st.session_state['login_time']}"
+        f"**Masuk:** {st.session_state['login_time']}"
     )
-    if st.button("🚪 Logout / Keluar", use_container_width=True):
-        catat_history(
-            st.session_state["user_nama"],
-            st.session_state["username"],
-            st.session_state["user_nip"],
-            "Logout dari sistem"
-        )
+    if st.button("✅ Selesai & Logout", type="primary", use_container_width=True):
+        update_sesi_penggunaan(st.session_state["session_id"], "Selesai (Logout)")
         st.session_state["logged_in"] = False
         st.session_state.pop("hasil_tpg", None)
         st.rerun()
 
     st.divider()
-    with st.expander("👥 Daftar Pegawai Terdaftar"):
+    with st.expander("👥 Daftar Pegawai Teregistrasi"):
         users_db = load_json(USERS_FILE, {})
         if users_db:
             df_users = pd.DataFrame([
-                {"Nama Lengkap": v["nama"], "Username": k, "NIP": v["nip"]}
+                {
+                    "Nama Lengkap": v["nama"],
+                    "Username": k,
+                    "NIP": v["nip"],
+                    "Tgl Daftar": v.get("created_at", "-")
+                }
                 for k, v in users_db.items()
             ])
             st.dataframe(df_users, use_container_width=True, hide_index=True)
 
 # ==========================================
-# 9. ANTARMUKA UTAMA (EVALUASI + HISTORY LOGIN)
+# 9. ANTARMUKA UTAMA (EVALUASI + REKAP PENGGUNA)
 # ==========================================
 st.title("⚡ Report Evaluasi Teknis TPG (Persyaratan vs Penyedia)")
 
 menu_evaluasi, menu_history = st.tabs([
     "📋 Evaluasi Dokumen TPG",
-    "🕒 History Login & Aktivitas Pegawai"
+    "🕒 Daftar & History Pengguna App"
 ])
 
 with menu_history:
-    st.subheader("🕒 Riwayat Login & Aktivitas Evaluator")
-    st.markdown("Catatan seluruh pegawai (Nama, Username, dan NIP) yang masuk dan menggunakan sistem evaluasi.")
-    history_data = load_json(HISTORY_FILE, [])
-    if history_data:
-        df_hist = pd.DataFrame(history_data[::-1])  # Terbaru di paling atas
-        st.dataframe(df_hist, use_container_width=True, hide_index=True, height=400)
+    st.subheader("📋 Daftar User yang Telah Menggunakan Aplikasi (Teregistrasi)")
+    st.markdown(
+        "Tabel berikut mencatat setiap sesi penggunaan aplikasi: **Nama Lengkap, Username, NIP, Tanggal, Jam Mulai, "
+        "Jam Selesai**, serta **Dokumen Penyedia** yang telah selesai dievaluasi."
+    )
 
-        csv_hist = df_hist.to_csv(index=False).encode("utf-8")
+    sessions_data = load_json(SESSIONS_FILE, [])
+    if sessions_data:
+        df_sessions = pd.DataFrame(sessions_data[::-1])  # Urutkan terbaru di atas
+        kolom_tampil = [
+            "Tanggal", "Nama Lengkap", "Username", "NIP",
+            "Jam Mulai (Login)", "Jam Selesai", "Status Penggunaan", "Dokumen Dievaluasi"
+        ]
+        df_sessions = df_sessions[[c for c in kolom_tampil if c in df_sessions.columns]]
+
+        s1, s2, s3 = st.columns(3)
+        s1.metric("Total Sesi Penggunaan", f"{len(df_sessions)} sesi")
+        s2.metric("✅ Selesai Evaluasi / Logout", f"{len(df_sessions[df_sessions['Status Penggunaan'].str.contains('Selesai')])} sesi")
+        s3.metric("👥 Pegawai Terdaftar", f"{len(load_json(USERS_FILE, {}))} orang")
+
+        styled_sessions = df_sessions.style.apply(warna_baris_sesi, axis=1)
+        st.dataframe(styled_sessions, use_container_width=True, hide_index=True, height=400)
+
+        csv_sessions = df_sessions.to_csv(index=False).encode("utf-8")
         st.download_button(
-            label="📥 Download History Login (.csv)",
-            data=csv_hist,
-            file_name="History_Login_Evaluasi_TPG.csv",
+            label="📥 Download Daftar Rekap Pengguna App (.csv)",
+            data=csv_sessions,
+            file_name=f"Rekap_Pengguna_App_TPG_{format_tanggal_wib()}.csv",
             mime="text/csv"
         )
     else:
-        st.info("Belum ada riwayat login tercatat.")
+        st.info("Belum ada riwayat penggunaan aplikasi yang tercatat.")
 
 with menu_evaluasi:
     st.markdown(
@@ -539,16 +599,16 @@ with menu_evaluasi:
                 )
 
                 hasil = HasilEvaluasiTPG.model_validate_json(response.text)
-                waktu_eval = waktu_sekarang_wib()
+                waktu_eval = format_lengkap_wib()
 
                 st.session_state["hasil_tpg"] = hasil
                 st.session_state["waktu_eval"] = waktu_eval
 
-                catat_history(
-                    st.session_state["user_nama"],
-                    st.session_state["username"],
-                    st.session_state["user_nip"],
-                    f"Melakukan evaluasi TPG ({hasil.nama_penyedia})"
+                # Otomatis tandai sesi sebagai Selesai Evaluasi beserta jam selesai & nama vendor
+                update_sesi_penggunaan(
+                    st.session_state["session_id"],
+                    "Selesai Evaluasi",
+                    dokumen_info=hasil.nama_penyedia
                 )
 
             except Exception as e:
@@ -559,7 +619,7 @@ with menu_evaluasi:
     # ==========================================
     if "hasil_tpg" in st.session_state:
         hasil: HasilEvaluasiTPG = st.session_state["hasil_tpg"]
-        waktu_eval = st.session_state.get("waktu_eval", waktu_sekarang_wib())
+        waktu_eval = st.session_state.get("waktu_eval", format_lengkap_wib())
         evaluator_nama = st.session_state["user_nama"]
         evaluator_user = st.session_state["username"]
         evaluator_nip = st.session_state["user_nip"]
@@ -608,63 +668,4 @@ with menu_evaluasi:
 
             jml_lokal = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "LOKAL"])
             jml_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "OECD"])
-            jml_non_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "NON-OECD"])
-            jml_unknown_origin = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "TIDAK DIKETAHUI"])
-
-            o1, o2, o3, o4 = st.columns(4)
-            o1.metric("🇮🇩 Barang LOKAL", f"{jml_lokal} item")
-            o2.metric("🌐 Impor OECD", f"{jml_oecd} item")
-            o3.metric("🌏 Impor NON-OECD", f"{jml_non_oecd} item")
-            o4.metric("❓ Belum Tercantum", f"{jml_unknown_origin} item")
-
-            styled_pabrikan = df_pabrikan_ui.style.apply(warna_baris_asal, axis=1)
-            st.dataframe(styled_pabrikan, use_container_width=True, hide_index=True)
-        else:
-            st.info("Tidak ditemukan data pabrikan pada bagian TPG yang dievaluasi.")
-
-        st.markdown("### 📊 Detail Perbandingan Spesifikasi Teknis")
-        tab_semua, tab_deviasi, tab_rekap = st.tabs([
-            "📑 Tabel Evaluasi Lengkap",
-            f"🚨 Daftar Tidak Sesuai & Klarifikasi ({jml_tidak_sesuai + jml_klarifikasi + jml_tidak_lengkap})",
-            "📈 Rekapitulasi per Nomor TPG"
-        ])
-
-        with tab_semua:
-            filter_status = st.multiselect(
-                "Tampilkan Status:",
-                options=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
-                default=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
-                key="filter_semua"
-            )
-            df_filtered = df[df["Status"].isin(filter_status)]
-            styled_df = df_filtered.style.apply(warna_baris_status, axis=1)
-            st.dataframe(styled_df, use_container_width=True, hide_index=True, height=550)
-
-        with tab_deviasi:
-            df_deviasi = df[df["Status"] != "SESUAI"]
-            if df_deviasi.empty:
-                st.success("🎉 Seluruh parameter dinyatakan SESUAI. Tidak ada deviasi atau item yang kurang.")
-            else:
-                st.warning("Daftar item berikut memerlukan perhatian, berita acara klarifikasi, atau pengguguran teknis:")
-                styled_deviasi = df_deviasi.style.apply(warna_baris_status, axis=1)
-                st.dataframe(styled_deviasi, use_container_width=True, hide_index=True, height=500)
-
-        with tab_rekap:
-            rekap_df = (
-                df.groupby(["Kode TPG", "Peralatan", "Status"])
-                .size()
-                .unstack(fill_value=0)
-                .reset_index()
-            )
-            st.dataframe(rekap_df, use_container_width=True, hide_index=True)
-
-        st.markdown("")
-        excel_bytes = export_ke_excel_terformat(hasil, evaluator_nama, evaluator_user, evaluator_nip, waktu_eval)
-        st.download_button(
-            label="📥 Download Report Evaluasi TPG & Daftar Pabrikan (.xlsx)",
-            data=excel_bytes,
-            file_name=f"Report_Evaluasi_TPG_{hasil.nama_penyedia.replace(' ', '_')}_{evaluator_nip}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-            use_container_width=True
-        )
+            jml_non_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "NON
