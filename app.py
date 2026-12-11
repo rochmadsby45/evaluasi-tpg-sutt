@@ -27,6 +27,22 @@ client = genai.Client(api_key=api_key)
 # ==========================================
 # 2. SKEMA OUTPUT TERSTRUKTUR (PYDANTIC)
 # ==========================================
+class DaftarPabrikanItem(BaseModel):
+    kode_tpg: str = Field(description="Nomor TPG terkait, misal: TPG IV-3-2, TPG IV-4-5")
+    kategori_material: str = Field(description="Nama material/peralatan utama atau aksesoris, misal: HTLS Conductor, Suspension Clamps, Joint Box")
+    nama_pabrikan: str = Field(description="Nama pabrikan (Manufacturer) yang ditulis penyedia, atau 'TIDAK DICANTUMKAN' jika kosong")
+    negara_asal: str = Field(description="Negara asal barang/pabrikan (Country of Origin / Country of Manufacturer) dari TPG/datasheet, atau 'TIDAK DICANTUMKAN'")
+    kategori_oecd: Literal["OECD", "NON-OECD", "TIDAK DIKETAHUI"] = Field(
+        description=(
+            "Klasifikasi negara asal barang berdasarkan keanggotaan OECD (38 negara anggota OECD: Amerika Serikat, Australia, Austria, Belanda, Belgia, "
+            "Ceko, Chile, Denmark, Estonia, Finlandia, Hungaria, Inggris/UK, Irlandia, Islandia, Israel, Italia, Jepang, Jerman, Kanada, Kolombia, "
+            "Korea Selatan, Kosta Rika, Latvia, Lituania, Luksemburg, Meksiko, Norwegia, Polandia, Portugal, Prancis, Selandia Baru, Slovakia, Slovenia, "
+            "Spanyol, Swedia, Swiss, Turki, Yunani). Jika Indonesia, Tiongkok/China, India, Taiwan, Malaysia, dll., pilih 'NON-OECD'. "
+            "Jika negara tidak tercantum, pilih 'TIDAK DIKETAHUI'."
+        )
+    )
+    status_dukungan_pabrikan: str = Field(description="Status Manufacturer's Signature / Surat Dukungan / Brosur terlampir")
+
 class ItemEvaluasiTPG(BaseModel):
     kode_tpg: str = Field(description="Nomor TPG, misal: TPG IV-3-2, TPG IV-4-5, atau 'Umum'")
     nama_peralatan: str = Field(description="Nama peralatan utama TPG, misal: HTLS Conductor, OPGW 75")
@@ -47,9 +63,12 @@ class ItemEvaluasiTPG(BaseModel):
 
 class HasilEvaluasiTPG(BaseModel):
     nama_proyek: str = Field(description="Judul proyek pengadaan")
-    nama_penyedia: str = Field(description="Nama penyedia/bidder dan pabrikan (manufacturer) jika tercantum")
+    nama_penyedia: str = Field(description="Nama perusahaan penyedia/peserta tender (Bidder)")
     kelengkapan_tanda_tangan: str = Field(description="Status keberadaan Bidder's Signature & Manufacturer's Signature")
     kesimpulan_umum: str = Field(description="Ringkasan singkat kelayakan teknis penyedia secara keseluruhan")
+    daftar_pabrikan: List[DaftarPabrikanItem] = Field(
+        description="Daftar lengkap seluruh nama pabrikan (Manufacturer), negara asal, dan kategori OECD/NON-OECD untuk setiap material/komponen pada TPG"
+    )
     daftar_item: List[ItemEvaluasiTPG]
 
 # ==========================================
@@ -88,8 +107,20 @@ def warna_baris_status(row):
         return ["background-color: #fce4ec; color: #880e4f"] * len(row)
     return [""] * len(row)
 
+def warna_baris_oecd(row):
+    kategori = row["Kategori Asal Barang"]
+    if kategori == "OECD":
+        return ["background-color: #e3f2fd; color: #0d47a1; font-weight: bold"] * len(row)
+    elif kategori == "NON-OECD":
+        return ["background-color: #f3e5f5; color: #4a148c"] * len(row)
+    elif kategori == "TIDAK DIKETAHUI":
+        return ["background-color: #fff8e1; color: #e65100"] * len(row)
+    return [""] * len(row)
+
 def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
     output = io.BytesIO()
+
+    # DataFrame Detail Parameter
     df_detail = pd.DataFrame([item.model_dump() for item in hasil.daftar_item])
     df_detail.columns = [
         "Kode TPG", "Nama Peralatan", "No.", "Deskripsi Parameter",
@@ -97,6 +128,20 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         "Status Evaluasi", "Keterangan"
     ]
 
+    # DataFrame Daftar Pabrikan
+    if hasil.daftar_pabrikan:
+        df_pabrikan = pd.DataFrame([p.model_dump() for p in hasil.daftar_pabrikan])
+        df_pabrikan.columns = [
+            "Kode TPG", "Material / Komponen", "Nama Pabrikan (Manufacturer)",
+            "Negara Asal Barang", "Kategori (OECD / NON-OECD)", "Status Tanda Tangan / Dukungan Pabrikan"
+        ]
+    else:
+        df_pabrikan = pd.DataFrame(columns=[
+            "Kode TPG", "Material / Komponen", "Nama Pabrikan (Manufacturer)",
+            "Negara Asal Barang", "Kategori (OECD / NON-OECD)", "Status Tanda Tangan / Dukungan Pabrikan"
+        ])
+
+    # DataFrame Ringkasan
     df_ringkasan = (
         df_detail.groupby(["Kode TPG", "Nama Peralatan", "Status Evaluasi"])
         .size()
@@ -109,7 +154,7 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         info_df = pd.DataFrame({
             "Informasi Evaluasi": [
                 "Nama Paket Pengadaan",
-                "Nama Penyedia / Pabrikan",
+                "Nama Penyedia (Bidder)",
                 "Kelengkapan Tanda Tangan TPG",
                 "Total Parameter Dievaluasi",
                 "Kesimpulan Umum Evaluasi"
@@ -125,7 +170,10 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         info_df.to_excel(writer, sheet_name="Ringkasan Report", index=False, startrow=0)
         df_ringkasan.to_excel(writer, sheet_name="Ringkasan Report", index=False, startrow=8)
 
-        # Sheet 2: Detail Perbandingan TPG
+        # Sheet 2: Daftar Pabrikan & Asal Barang
+        df_pabrikan.to_excel(writer, sheet_name="Daftar Pabrikan & OECD", index=False)
+
+        # Sheet 3: Detail Perbandingan TPG
         df_detail.to_excel(writer, sheet_name="Detail Evaluasi TPG", index=False)
 
         # Styling OpenPyXL
@@ -143,6 +191,32 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
         fill_tidak_sesuai = PatternFill(start_color="FFEBEE", end_color="FFEBEE", fill_type="solid")
         fill_klarifikasi = PatternFill(start_color="FFF8E1", end_color="FFF8E1", fill_type="solid")
         fill_tidak_lengkap = PatternFill(start_color="FCE4EC", end_color="FCE4EC", fill_type="solid")
+        fill_oecd = PatternFill(start_color="E3F2FD", end_color="E3F2FD", fill_type="solid")
+        fill_non_oecd = PatternFill(start_color="F3E5F5", end_color="F3E5F5", fill_type="solid")
+
+        # Format Sheet Daftar Pabrikan & OECD
+        ws_pabrikan = wb["Daftar Pabrikan & OECD"]
+        for cell in ws_pabrikan[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for row in ws_pabrikan.iter_rows(min_row=2, max_row=ws_pabrikan.max_row):
+            kategori_val = str(row[4].value).upper()
+            row_fill = None
+            if kategori_val == "OECD":
+                row_fill = fill_oecd
+            elif kategori_val == "NON-OECD":
+                row_fill = fill_non_oecd
+            elif kategori_val == "TIDAK DIKETAHUI":
+                row_fill = fill_klarifikasi
+
+            for cell in row:
+                cell.border = thin_border
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+                if row_fill:
+                    cell.fill = row_fill
+        for col_letter, width in {"A": 18, "B": 35, "C": 35, "D": 22, "E": 22, "F": 40}.items():
+            ws_pabrikan.column_dimensions[col_letter].width = width
 
         # Format Sheet Detail Evaluasi TPG
         ws_detail = wb["Detail Evaluasi TPG"]
@@ -189,7 +263,7 @@ def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
 st.title("⚡ Report Evaluasi Teknis TPG (Persyaratan vs Penyedia)")
 st.markdown(
     "Bandingkan **Dokumen Persyaratan TPG (Baseline)** dengan **Dokumen Penawaran Penyedia** untuk menghasilkan "
-    "laporan kepatuhan (**SESUAI / TIDAK SESUAI**) lengkap dengan keterangan teknis."
+    "laporan kepatuhan (**SESUAI / TIDAK SESUAI**), daftar pabrikan & asal barang (**OECD / NON-OECD**), serta keterangan teknis."
 )
 
 col1, col2 = st.columns(2)
@@ -222,7 +296,7 @@ if st.button("🔍 Proses & Buat Report Evaluasi TPG", type="primary", use_conta
         st.warning("⚠️ Harap unggah Dokumen Persyaratan (Baseline TPG) dan minimal 1 Dokumen Penyedia terlebih dahulu.")
         st.stop()
 
-    with st.spinner("Sedang menganalisis dokumen TPG dan menyusun laporan evaluasi..."):
+    with st.spinner("Sedang menganalisis dokumen TPG, mendata pabrikan & asal negara OECD/Non-OECD, serta menyusun laporan..."):
         try:
             contents = []
             contents.extend(siapkan_dokumen(file_baseline, "BASELINE PERSYARATAN TPG"))
@@ -236,16 +310,23 @@ if st.button("🔍 Proses & Buat Report Evaluasi TPG", type="primary", use_conta
             Anda adalah Senior Electrical Transmission & Substation Engineer PLN yang melakukan Evaluasi Teknis Pengadaan (Bid Evaluation).
             Bandingkan seluruh parameter teknis pada DOKUMEN BASELINE PERSYARATAN TPG dengan DOKUMEN PENAWARAN PENYEDIA dalam Bahasa Indonesia yang formal dan jelas.
 
-            Aturan Penilaian Status Evaluasi:
+            Tugas Utama:
             1. {instruksi_filter}
-            2. Periksa setiap baris parameter (NO, DESCRIPTION, UNIT, REQUIRED vs PROPOSED AND GUARANTEE).
-            3. Tentukan status evaluasi ke dalam 4 kategori tepat berikut:
-               - "SESUAI": Nilai memenuhi syarat eksak atau berada dalam batas toleransi (misal: Required '≤ 22.5' diisi '22.4'; Required '≥ 1200' diisi '1250'; atau item bertanda 'N/A').
-               - "TIDAK SESUAI": Nilai di luar batas toleransi, standar/material berbeda dari yang dipersyaratkan.
-               - "PERLU KLARIFIKASI": Kolom Required berisi 'To be mentioned' atau 'Required' dan penyedia sudah mengisinya, namun membutuhkan klarifikasi atau pencocokan dengan brosur/perhitungan teknis.
-               - "TIDAK LENGKAP": Kolom penawaran penyedia dibiarkan kosong/strip, atau lampiran wajib ('calculation shall be attached', 'reference shall be attached', 'Test certificate Required') tidak ditemukan di dokumen penyedia.
-            4. Pada kolom 'keterangan', tuliskan alasan teknis secara ringkas dan jelas (misal: "Memenuhi batas maksimal ≤ 22.5 mm (penawaran 22.4 mm)", atau "Tidak sesuai: penawaran 23.0 mm melebihi batas maks 22.5 mm", atau "Perlu lampiran perhitungan sag-tension").
-            5. Periksa keberadaan tanda tangan/stempel BIDDER'S SIGNATURE dan MANUFACTURER'S SIGNATURE pada dokumen penyedia.
+            2. EKSTRAKSI DAFTAR PABRIKAN & ASAL BARANG OECD / NON-OECD (daftar_pabrikan):
+               - Kumpulkan semua item/sub-bagian yang menanyakan 'Manufacturer', 'Manufacturer's name', 'Manufacture of fiber optic core', 'Country of manufacturer', 'Country of origin', atau pabrikan komponen/aksesoris (misal: Conductor, Core, Optical Fiber, Joint Box, ODF, Rack, Subduct, Suspension Clamps, Armour Rod, Tension Clamps, Vibration Dampers, Insulator, Arcing Devices, Tower, dll.).
+               - Catat Kode TPG, Nama Material/Komponen secara spesifik, Nama Pabrikan yang ditawarkan penyedia (jika kosong tulis 'TIDAK DICANTUMKAN'), dan Negara Asal (cek baik di tabel TPG maupun kop/alamat datasheet/brosur pabrikan).
+               - Klasifikasikan kategori_oecd dengan ketat:
+                 * "OECD": Jika negara asal pabrikan/barang termasuk 38 negara anggota OECD (Amerika Serikat/USA, Australia, Austria, Belanda, Belgia, Ceko, Chile, Denmark, Estonia, Finlandia, Hungaria, Inggris/UK, Irlandia, Islandia, Israel, Italia, Jepang, Jerman, Kanada, Kolombia, Korea Selatan, Kosta Rika, Latvia, Lituania, Luksemburg, Meksiko, Norwegia, Polandia, Portugal, Prancis, Selandia Baru, Slovakia, Slovenia, Spanyol, Swedia, Swiss, Turki, Yunani).
+                 * "NON-OECD": Jika negara asal bukan anggota OECD (misal: Indonesia, Tiongkok/China, India, Taiwan, Malaysia, Thailand, Vietnam, UEA, Arab Saudi, Brasil, Rusia, dll.).
+                 * "TIDAK DIKETAHUI": Jika negara asal tidak tercantum sama sekali di dokumen.
+            3. EVALUASI SETIAP BARIS PARAMETER (daftar_item):
+               - Periksa setiap baris parameter (NO, DESCRIPTION, UNIT, REQUIRED vs PROPOSED AND GUARANTEE).
+               - Tentukan status evaluasi ke dalam 4 kategori tepat berikut:
+                 * "SESUAI": Nilai memenuhi syarat eksak atau berada dalam batas toleransi (misal: Required '≤ 22.5' diisi '22.4'; Required '≥ 1200' diisi '1250'; atau item bertanda 'N/A').
+                 * "TIDAK SESUAI": Nilai di luar batas toleransi, standar/material berbeda dari yang dipersyaratkan.
+                 * "PERLU KLARIFIKASI": Kolom Required berisi 'To be mentioned' atau 'Required' dan penyedia sudah mengisinya, namun membutuhkan klarifikasi atau pencocokan dengan brosur/perhitungan teknis.
+                 * "TIDAK LENGKAP": Kolom penawaran penyedia dibiarkan kosong/strip, atau lampiran wajib ('calculation shall be attached', 'reference shall be attached', 'Test certificate Required') tidak ditemukan di dokumen penyedia.
+               - Pada kolom 'keterangan', tuliskan alasan teknis secara ringkas dan jelas.
             """
             contents.append(prompt)
 
@@ -285,12 +366,12 @@ if "hasil_tpg" in st.session_state:
         c1, c2 = st.columns([2, 1])
         with c1:
             st.markdown(f"**Paket Pengadaan:** {hasil.nama_proyek}")
-            st.markdown(f"**Penyedia / Pabrikan:** {hasil.nama_penyedia}")
+            st.markdown(f"**Penyedia (Bidder):** {hasil.nama_penyedia}")
         with c2:
             st.markdown(f"**Tanda Tangan TPG:** {hasil.kelengkapan_tanda_tangan}")
         st.markdown(f"**Kesimpulan Umum:** {hasil.kesimpulan_umum}")
 
-    # Kartu Statistik Ringkas
+    # Kartu Statistik Ringkas Evaluasi Parameter
     total = len(df)
     jml_sesuai = len(df[df["Status"] == "SESUAI"])
     jml_tidak_sesuai = len(df[df["Status"] == "TIDAK SESUAI"])
@@ -304,11 +385,35 @@ if "hasil_tpg" in st.session_state:
     m4.metric("🟡 PERLU KLARIFIKASI", f"{jml_klarifikasi}")
     m5.metric("⚪ TIDAK LENGKAP", f"{jml_tidak_lengkap}")
 
-    # Tab Tampilan Report
+    # Bagian Khusus: Tabel Daftar Pabrikan & Klasifikasi OECD / NON-OECD
+    st.markdown("### 🏭 Daftar Pabrikan & Asal Barang (OECD / NON-OECD)")
+    if hasil.daftar_pabrikan:
+        df_pabrikan_ui = pd.DataFrame([p.model_dump() for p in hasil.daftar_pabrikan])
+        df_pabrikan_ui.columns = [
+            "Kode TPG", "Material / Komponen", "Nama Pabrikan (Manufacturer)",
+            "Negara Asal Barang", "Kategori Asal Barang", "Status Dukungan / Tanda Tangan Pabrikan"
+        ]
+
+        jml_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "OECD"])
+        jml_non_oecd = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "NON-OECD"])
+        jml_unknown_origin = len(df_pabrikan_ui[df_pabrikan_ui["Kategori Asal Barang"] == "TIDAK DIKETAHUI"])
+
+        o1, o2, o3 = st.columns(3)
+        o1.metric("🌐 Material Asal OECD", f"{jml_oecd} item")
+        o2.metric("🌏 Material Asal NON-OECD", f"{jml_non_oecd} item")
+        o3.metric("❓ Negara Asal Belum Tercantum", f"{jml_unknown_origin} item")
+
+        styled_pabrikan = df_pabrikan_ui.style.apply(warna_baris_oecd, axis=1)
+        st.dataframe(styled_pabrikan, use_container_width=True, hide_index=True)
+    else:
+        st.info("Tidak ditemukan data pabrikan pada bagian TPG yang dievaluasi.")
+
+    # Tab Tampilan Report Parameter
+    st.markdown("### 📊 Detail Perbandingan Spesifikasi Teknis")
     tab_semua, tab_deviasi, tab_rekap = st.tabs([
         "📑 Tabel Evaluasi Lengkap",
         f"🚨 Daftar Tidak Sesuai & Klarifikasi ({jml_tidak_sesuai + jml_klarifikasi + jml_tidak_lengkap})",
-        "📊 Rekapitulasi per Nomor TPG"
+        "📈 Rekapitulasi per Nomor TPG"
     ])
 
     with tab_semua:
@@ -343,7 +448,7 @@ if "hasil_tpg" in st.session_state:
     st.markdown("")
     excel_bytes = export_ke_excel_terformat(hasil)
     st.download_button(
-        label="📥 Download Report Evaluasi TPG (.xlsx) Siap Cetak",
+        label="📥 Download Report Evaluasi TPG & Daftar Pabrikan OECD (.xlsx)",
         data=excel_bytes,
         file_name=f"Report_Evaluasi_TPG_{hasil.nama_penyedia.replace(' ', '_')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
