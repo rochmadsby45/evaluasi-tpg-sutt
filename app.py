@@ -1,18 +1,18 @@
 import os
 import io
-import json
 import pandas as pd
 import streamlit as st
 from pydantic import BaseModel, Field
 from typing import List, Literal
 from google import genai
 from google.genai import types
+from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 
 # ==========================================
 # 1. KONFIGURASI HALAMAN & GEMINI CLIENT
 # ==========================================
 st.set_page_config(
-    page_title="Evaluasi Teknis TPG - SUTT 150 kV",
+    page_title="Report Evaluasi Teknis TPG - SUTT 150 kV",
     page_icon="⚡",
     layout="wide"
 )
@@ -35,20 +35,21 @@ class ItemEvaluasiTPG(BaseModel):
     satuan: str = Field(description="Unit/satuan parameter, misal: mm, kN, °C, Amp, atau '-'")
     persyaratan_required: str = Field(description="Nilai atau syarat pada kolom REQUIRED")
     penawaran_proposed: str = Field(description="Nilai yang diisi penyedia pada kolom PROPOSED AND GUARANTEE (tulis 'KOSONG' jika tidak diisi)")
-    status_evaluasi: Literal["COMPLY", "NON-COMPLY", "NEED CLARIFICATION", "INCOMPLETE"] = Field(
+    status_evaluasi: Literal["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"] = Field(
         description=(
-            "COMPLY: Memenuhi nilai/batas teknis (<=, >=, toleransi, standar sesuai). "
-            "NON-COMPLY: Di luar batas toleransi atau standar berbeda. "
-            "NEED CLARIFICATION: Syarat 'To be mentioned' sudah diisi tetapi butuh verifikasi datasheet/perhitungan/sertifikat. "
-            "INCOMPLETE: Kolom penawaran kosong atau lampiran wajib (calculation/certificate) belum ada."
+            "SESUAI: Memenuhi nilai/batas teknis (<=, >=, toleransi, standar sesuai, atau item N/A). "
+            "TIDAK SESUAI: Di luar batas toleransi atau standar berbeda dengan persyaratan. "
+            "PERLU KLARIFIKASI: Syarat 'To be mentioned' sudah diisi tetapi perlu verifikasi datasheet/perhitungan/sertifikat. "
+            "TIDAK LENGKAP: Kolom penawaran kosong atau lampiran wajib (calculation/certificate) belum dilampirkan."
         )
     )
-    catatan_teknis: str = Field(description="Alasan singkat hasil evaluasi, selisih angka, atau bukti lampiran yang dibutuhkan")
+    keterangan: str = Field(description="Penjelasan teknis detail mengapa SESUAI / TIDAK SESUAI / PERLU KLARIFIKASI / TIDAK LENGKAP")
 
 class HasilEvaluasiTPG(BaseModel):
     nama_proyek: str = Field(description="Judul proyek pengadaan")
     nama_penyedia: str = Field(description="Nama penyedia/bidder dan pabrikan (manufacturer) jika tercantum")
     kelengkapan_tanda_tangan: str = Field(description="Status keberadaan Bidder's Signature & Manufacturer's Signature")
+    kesimpulan_umum: str = Field(description="Ringkasan singkat kelayakan teknis penyedia secara keseluruhan")
     daftar_item: List[ItemEvaluasiTPG]
 
 # ==========================================
@@ -73,41 +74,122 @@ def siapkan_dokumen(uploaded_file, label_dokumen: str):
         return [f"--- DOKUMEN {label_dokumen} ---\n" + file_bytes.decode("utf-8", errors="ignore")]
 
 # ==========================================
-# 4. FUNGSI EXPORT EXCEL BERITA ACARA
+# 4. FUNGSI STYLING TABEL DI LAYAR & EXCEL
 # ==========================================
-def export_ke_excel(hasil: HasilEvaluasiTPG) -> bytes:
+def warna_baris_status(row):
+    status = row["Status"]
+    if status == "SESUAI":
+        return ["background-color: #e8f5e9; color: #1b5e20"] * len(row)
+    elif status == "TIDAK SESUAI":
+        return ["background-color: #ffebee; color: #b71c1c; font-weight: bold"] * len(row)
+    elif status == "PERLU KLARIFIKASI":
+        return ["background-color: #fff8e1; color: #e65100"] * len(row)
+    elif status == "TIDAK LENGKAP":
+        return ["background-color: #fce4ec; color: #880e4f"] * len(row)
+    return [""] * len(row)
+
+def export_ke_excel_terformat(hasil: HasilEvaluasiTPG) -> bytes:
     output = io.BytesIO()
     df_detail = pd.DataFrame([item.model_dump() for item in hasil.daftar_item])
     df_detail.columns = [
         "Kode TPG", "Nama Peralatan", "No.", "Deskripsi Parameter",
-        "Unit", "Required (Persyaratan)", "Proposed & Guarantee (Penyedia)",
-        "Status Evaluasi", "Catatan Teknis / Klarifikasi"
+        "Unit", "Persyaratan (Required)", "Penawaran Penyedia (Proposed)",
+        "Status Evaluasi", "Keterangan"
     ]
 
-    # Buat sheet ringkasan per TPG
-    df_ringkasan = df_detail.groupby(["Kode TPG", "Nama Peralatan", "Status Evaluasi"]).size().unstack(fill_value=0).reset_index()
+    df_ringkasan = (
+        df_detail.groupby(["Kode TPG", "Nama Peralatan", "Status Evaluasi"])
+        .size()
+        .unstack(fill_value=0)
+        .reset_index()
+    )
 
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        # Sheet 1: Ringkasan
+        # Sheet 1: Ringkasan Report
         info_df = pd.DataFrame({
-            "Keterangan": ["Nama Proyek", "Nama Penyedia / Pabrikan", "Status Tanda Tangan TPG", "Total Parameter Dievaluasi"],
-            "Detail": [hasil.nama_proyek, hasil.nama_penyedia, hasil.kelengkapan_tanda_tangan, len(df_detail)]
+            "Informasi Evaluasi": [
+                "Nama Paket Pengadaan",
+                "Nama Penyedia / Pabrikan",
+                "Kelengkapan Tanda Tangan TPG",
+                "Total Parameter Dievaluasi",
+                "Kesimpulan Umum Evaluasi"
+            ],
+            "Keterangan": [
+                hasil.nama_proyek,
+                hasil.nama_penyedia,
+                hasil.kelengkapan_tanda_tangan,
+                len(df_detail),
+                hasil.kesimpulan_umum
+            ]
         })
-        info_df.to_excel(writer, sheet_name="Ringkasan Evaluasi", index=False, startrow=0)
-        df_ringkasan.to_excel(writer, sheet_name="Ringkasan Evaluasi", index=False, startrow=7)
+        info_df.to_excel(writer, sheet_name="Ringkasan Report", index=False, startrow=0)
+        df_ringkasan.to_excel(writer, sheet_name="Ringkasan Report", index=False, startrow=8)
 
-        # Sheet 2: Detail Perbandingan
-        df_detail.to_excel(writer, sheet_name="Detail Perbandingan TPG", index=False)
+        # Sheet 2: Detail Perbandingan TPG
+        df_detail.to_excel(writer, sheet_name="Detail Evaluasi TPG", index=False)
+
+        # Styling OpenPyXL
+        wb = writer.book
+        header_fill = PatternFill(start_color="0D47A1", end_color="0D47A1", fill_type="solid")
+        header_font = Font(color="FFFFFF", bold=True)
+        thin_border = Border(
+            left=Side(style="thin", color="CCCCCC"),
+            right=Side(style="thin", color="CCCCCC"),
+            top=Side(style="thin", color="CCCCCC"),
+            bottom=Side(style="thin", color="CCCCCC")
+        )
+
+        fill_sesuai = PatternFill(start_color="E8F5E9", end_color="E8F5E9", fill_type="solid")
+        fill_tidak_sesuai = PatternFill(start_color="FFEBEE", end_color="FFEBEE", fill_type="solid")
+        fill_klarifikasi = PatternFill(start_color="FFF8E1", end_color="FFF8E1", fill_type="solid")
+        fill_tidak_lengkap = PatternFill(start_color="FCE4EC", end_color="FCE4EC", fill_type="solid")
+
+        # Format Sheet Detail Evaluasi TPG
+        ws_detail = wb["Detail Evaluasi TPG"]
+        for cell in ws_detail[1]:
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+        for row in ws_detail.iter_rows(min_row=2, max_row=ws_detail.max_row):
+            status_val = row[7].value
+            row_fill = None
+            if status_val == "SESUAI":
+                row_fill = fill_sesuai
+            elif status_val == "TIDAK SESUAI":
+                row_fill = fill_tidak_sesuai
+            elif status_val == "PERLU KLARIFIKASI":
+                row_fill = fill_klarifikasi
+            elif status_val == "TIDAK LENGKAP":
+                row_fill = fill_tidak_lengkap
+
+            for cell in row:
+                cell.border = thin_border
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+                if row_fill:
+                    cell.fill = row_fill
+
+        lebar_kolom = {"A": 15, "B": 25, "C": 8, "D": 40, "E": 12, "F": 28, "G": 28, "H": 20, "I": 45}
+        for col_letter, width in lebar_kolom.items():
+            ws_detail.column_dimensions[col_letter].width = width
+
+        # Format Sheet Ringkasan Report
+        ws_ringkas = wb["Ringkasan Report"]
+        ws_ringkas.column_dimensions["A"].width = 30
+        ws_ringkas.column_dimensions["B"].width = 65
+        for cell in ws_ringkas[1]:
+            cell.fill = header_fill
+            cell.font = header_font
 
     return output.getvalue()
 
 # ==========================================
 # 5. ANTARMUKA PENGGUNA (STREAMLIT UI)
 # ==========================================
-st.title("⚡ Dashboard Evaluasi Teknis TPG (Persyaratan vs Penyedia)")
+st.title("⚡ Report Evaluasi Teknis TPG (Persyaratan vs Penyedia)")
 st.markdown(
-    "Unggah dokumen **Baseline TPG (Persyaratan)** dan **Dokumen Penawaran Penyedia** (TPG terisi + Datasheet/Perhitungan) "
-    "untuk membandingkan kepatuhan spesifikasi teknis secara otomatis."
+    "Bandingkan **Dokumen Persyaratan TPG (Baseline)** dengan **Dokumen Penawaran Penyedia** untuk menghasilkan "
+    "laporan kepatuhan (**SESUAI / TIDAK SESUAI**) lengkap dengan keterangan teknis."
 )
 
 col1, col2 = st.columns(2)
@@ -121,7 +203,7 @@ with col1:
     )
     filter_tpg = st.text_input(
         "Filter Bab/Nomor TPG tertentu (Opsional)",
-        placeholder="Kosongkan untuk semua TPG, atau isi misal: TPG IV-3-2, TPG IV-4-5"
+        placeholder="Kosongkan untuk semua TPG, atau isi misal: TPG IV-3-2"
     )
 
 with col2:
@@ -135,12 +217,12 @@ with col2:
 
 st.divider()
 
-if st.button("🔍 Mulai Evaluasi Perbandingan TPG", type="primary", use_container_width=True):
+if st.button("🔍 Proses & Buat Report Evaluasi TPG", type="primary", use_container_width=True):
     if not file_baseline or not files_vendor:
         st.warning("⚠️ Harap unggah Dokumen Persyaratan (Baseline TPG) dan minimal 1 Dokumen Penyedia terlebih dahulu.")
         st.stop()
 
-    with st.spinner("Sedang membaca tabel teknik, membandingkan toleransi angka, dan memeriksa lampiran..."):
+    with st.spinner("Sedang menganalisis dokumen TPG dan menyusun laporan evaluasi..."):
         try:
             contents = []
             contents.extend(siapkan_dokumen(file_baseline, "BASELINE PERSYARATAN TPG"))
@@ -151,21 +233,19 @@ if st.button("🔍 Mulai Evaluasi Perbandingan TPG", type="primary", use_contain
             instruksi_filter = f"Fokus evaluasi HANYA pada bagian: {filter_tpg}." if filter_tpg.strip() else "Evaluasi seluruh nomor TPG yang terdapat pada dokumen."
 
             prompt = f"""
-            Anda adalah Senior Electrical Transmission & Substation Engineer PLN yang bertugas melakukan Evaluasi Teknis Pengadaan (Bid Evaluation).
-            Bandingkan seluruh parameter teknis pada DOKUMEN BASELINE PERSYARATAN TPG dengan DOKUMEN PENAWARAN PENYEDIA.
+            Anda adalah Senior Electrical Transmission & Substation Engineer PLN yang melakukan Evaluasi Teknis Pengadaan (Bid Evaluation).
+            Bandingkan seluruh parameter teknis pada DOKUMEN BASELINE PERSYARATAN TPG dengan DOKUMEN PENAWARAN PENYEDIA dalam Bahasa Indonesia yang formal dan jelas.
 
-            Aturan Evaluasi Ketat:
+            Aturan Penilaian Status Evaluasi:
             1. {instruksi_filter}
             2. Periksa setiap baris parameter (NO, DESCRIPTION, UNIT, REQUIRED vs PROPOSED AND GUARANTEE).
-            3. Perhatikan simbol batas teknik dengan teliti:
-               - Jika REQUIRED '≤ 22.5' dan penyedia mengisi '22.4', status = COMPLY. Jika '22.6', status = NON-COMPLY.
-               - Jika REQUIRED '≥ 1200' dan penyedia mengisi '1250', status = COMPLY.
-               - Jika REQUIRED '125 ± 0.7', pastikan nilai penyedia berada di rentang 124.3 s.d. 125.7.
-               - Jika REQUIRED berisi 'To be mentioned' atau 'Required' dan penyedia sudah mengisi nilainya dengan logis, status = NEED CLARIFICATION (atau COMPLY jika didukung datasheet terlampir). Jika dibiarkan kosong/strip, status = INCOMPLETE.
-               - Jika REQUIRED mensyaratkan lampiran ('calculation shall be attached', 'reference shall be attached', 'Test certificate Required'), periksa apakah dokumen pendukung penyedia memuat perhitungan/sertifikat tersebut. Jika tidak ada, tandai INCOMPLETE atau NEED CLARIFICATION dan sebutkan di catatan.
-               - Jika item bertanda 'N/A', tandai COMPLY dengan catatan 'Item N/A'.
-            4. Untuk tabel multi-kolom (seperti Insulator Tension/Suspension set atau Tower AAs, BBs, CCs, DDs, EEs, DDRS), pisahkan atau sebutkan rincian tiap tipe di deskripsi parameter agar tidak ada data yang terlewat.
-            5. Periksa apakah dokumen TPG penyedia sudah mencantumkan tanda tangan/stempel BIDDER'S SIGNATURE dan MANUFACTURER'S SIGNATURE.
+            3. Tentukan status evaluasi ke dalam 4 kategori tepat berikut:
+               - "SESUAI": Nilai memenuhi syarat eksak atau berada dalam batas toleransi (misal: Required '≤ 22.5' diisi '22.4'; Required '≥ 1200' diisi '1250'; atau item bertanda 'N/A').
+               - "TIDAK SESUAI": Nilai di luar batas toleransi, standar/material berbeda dari yang dipersyaratkan.
+               - "PERLU KLARIFIKASI": Kolom Required berisi 'To be mentioned' atau 'Required' dan penyedia sudah mengisinya, namun membutuhkan klarifikasi atau pencocokan dengan brosur/perhitungan teknis.
+               - "TIDAK LENGKAP": Kolom penawaran penyedia dibiarkan kosong/strip, atau lampiran wajib ('calculation shall be attached', 'reference shall be attached', 'Test certificate Required') tidak ditemukan di dokumen penyedia.
+            4. Pada kolom 'keterangan', tuliskan alasan teknis secara ringkas dan jelas (misal: "Memenuhi batas maksimal ≤ 22.5 mm (penawaran 22.4 mm)", atau "Tidak sesuai: penawaran 23.0 mm melebihi batas maks 22.5 mm", atau "Perlu lampiran perhitungan sag-tension").
+            5. Periksa keberadaan tanda tangan/stempel BIDDER'S SIGNATURE dan MANUFACTURER'S SIGNATURE pada dokumen penyedia.
             """
             contents.append(prompt)
 
@@ -186,53 +266,87 @@ if st.button("🔍 Mulai Evaluasi Perbandingan TPG", type="primary", use_contain
             st.error(f"Terjadi kesalahan saat memproses dokumen: {e}")
 
 # ==========================================
-# 6. TAMPILKAN HASIL EVALUASI & DOWNLOAD
+# 6. TAMPILAN REPORT & DOWNLOAD EXCEL
 # ==========================================
 if "hasil_tpg" in st.session_state:
     hasil: HasilEvaluasiTPG = st.session_state["hasil_tpg"]
     df = pd.DataFrame([item.model_dump() for item in hasil.daftar_item])
+    df.columns = [
+        "Kode TPG", "Peralatan", "No", "Deskripsi Parameter",
+        "Unit", "Persyaratan (Required)", "Penawaran (Proposed)",
+        "Status", "Keterangan"
+    ]
 
-    st.success(f"✅ Evaluasi Selesai — **{hasil.nama_proyek}**")
+    st.markdown("---")
+    st.subheader("📋 LAPORAN HASIL EVALUASI TEKNIS (TPG)")
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total Parameter", len(df))
-    m2.metric("✅ COMPLY", len(df[df["status_evaluasi"] == "COMPLY"]))
-    m3.metric("❌ NON-COMPLY", len(df[df["status_evaluasi"] == "NON-COMPLY"]))
-    m4.metric("⚠️ KLARIFIKASI / INCOMPLETE", len(df[df["status_evaluasi"].isin(["NEED CLARIFICATION", "INCOMPLETE"])]))
+    # Header Info Box
+    with st.container(border=True):
+        c1, c2 = st.columns([2, 1])
+        with c1:
+            st.markdown(f"**Paket Pengadaan:** {hasil.nama_proyek}")
+            st.markdown(f"**Penyedia / Pabrikan:** {hasil.nama_penyedia}")
+        with c2:
+            st.markdown(f"**Tanda Tangan TPG:** {hasil.kelengkapan_tanda_tangan}")
+        st.markdown(f"**Kesimpulan Umum:** {hasil.kesimpulan_umum}")
 
-    st.info(f"**Penyedia / Pabrikan:** {hasil.nama_penyedia} | **Status Tanda Tangan TPG:** {hasil.kelengkapan_tanda_tangan}")
+    # Kartu Statistik Ringkas
+    total = len(df)
+    jml_sesuai = len(df[df["Status"] == "SESUAI"])
+    jml_tidak_sesuai = len(df[df["Status"] == "TIDAK SESUAI"])
+    jml_klarifikasi = len(df[df["Status"] == "PERLU KLARIFIKASI"])
+    jml_tidak_lengkap = len(df[df["Status"] == "TIDAK LENGKAP"])
 
-    # Filter Tampilan Tabel
-    pilihan_status = st.multiselect(
-        "Filter Status Evaluasi:",
-        options=["COMPLY", "NON-COMPLY", "NEED CLARIFICATION", "INCOMPLETE"],
-        default=["NON-COMPLY", "NEED CLARIFICATION", "INCOMPLETE", "COMPLY"]
-    )
+    m1, m2, m3, m4, m5 = st.columns(5)
+    m1.metric("Total Item", f"{total}")
+    m2.metric("✅ SESUAI", f"{jml_sesuai}", f"{(jml_sesuai/total*100):.1f}%" if total else "0%")
+    m3.metric("❌ TIDAK SESUAI", f"{jml_tidak_sesuai}")
+    m4.metric("🟡 PERLU KLARIFIKASI", f"{jml_klarifikasi}")
+    m5.metric("⚪ TIDAK LENGKAP", f"{jml_tidak_lengkap}")
 
-    df_tampil = df[df["status_evaluasi"].isin(pilihan_status)]
+    # Tab Tampilan Report
+    tab_semua, tab_deviasi, tab_rekap = st.tabs([
+        "📑 Tabel Evaluasi Lengkap",
+        f"🚨 Daftar Tidak Sesuai & Klarifikasi ({jml_tidak_sesuai + jml_klarifikasi + jml_tidak_lengkap})",
+        "📊 Rekapitulasi per Nomor TPG"
+    ])
 
-    st.dataframe(
-        df_tampil,
-        use_container_width=True,
-        hide_index=True,
-        column_config={
-            "kode_tpg": "Kode TPG",
-            "nama_peralatan": "Peralatan",
-            "no_item": "No",
-            "deskripsi_parameter": "Deskripsi Parameter",
-            "satuan": "Unit",
-            "persyaratan_required": "Required (PLN)",
-            "penawaran_proposed": "Proposed (Penyedia)",
-            "status_evaluasi": "Status",
-            "catatan_teknis": "Catatan Teknis"
-        }
-    )
+    with tab_semua:
+        filter_status = st.multiselect(
+            "Tampilkan Status:",
+            options=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
+            default=["SESUAI", "TIDAK SESUAI", "PERLU KLARIFIKASI", "TIDAK LENGKAP"],
+            key="filter_semua"
+        )
+        df_filtered = df[df["Status"].isin(filter_status)]
+        styled_df = df_filtered.style.apply(warna_baris_status, axis=1)
+        st.dataframe(styled_df, use_container_width=True, hide_index=True, height=550)
 
-    excel_bytes = export_ke_excel(hasil)
+    with tab_deviasi:
+        df_deviasi = df[df["Status"] != "SESUAI"]
+        if df_deviasi.empty:
+            st.success("🎉 Seluruh parameter dinyatakan SESUAI. Tidak ada deviasi atau item yang kurang.")
+        else:
+            st.warning("Daftar item berikut memerlukan perhatian, berita acara klarifikasi, atau pengguguran teknis:")
+            styled_deviasi = df_deviasi.style.apply(warna_baris_status, axis=1)
+            st.dataframe(styled_deviasi, use_container_width=True, hide_index=True, height=500)
+
+    with tab_rekap:
+        rekap_df = (
+            df.groupby(["Kode TPG", "Peralatan", "Status"])
+            .size()
+            .unstack(fill_value=0)
+            .reset_index()
+        )
+        st.dataframe(rekap_df, use_container_width=True, hide_index=True)
+
+    st.markdown("")
+    excel_bytes = export_ke_excel_terformat(hasil)
     st.download_button(
-        label="📥 Download Hasil Evaluasi TPG (.xlsx)",
+        label="📥 Download Report Evaluasi TPG (.xlsx) Siap Cetak",
         data=excel_bytes,
-        file_name=f"Evaluasi_TPG_{hasil.nama_penyedia.replace(' ', '_')}.xlsx",
+        file_name=f"Report_Evaluasi_TPG_{hasil.nama_penyedia.replace(' ', '_')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary"
+        type="primary",
+        use_container_width=True
     )
